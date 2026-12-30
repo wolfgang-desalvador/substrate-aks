@@ -34,6 +34,7 @@ checked once the region is known, before anything is created.
 | Node size | `Standard_D4s_v6` for the system node and the microVM worker (count 1); see [microVM worker pool](#microvm-worker-pool) |
 | AKS API access | Your detected public IPv4 address, restricted to `/32` |
 | Snapshot inspection | Disabled unless requested |
+| [External volumes](#external-csi-volumes-preview) | Disabled unless requested |
 
 Each installation is saved as `installations/NAME/installation.json` in the
 installer's home directory, a per-user state directory:
@@ -91,6 +92,7 @@ placeholders are not valid deployment values.
     }
   },
   "substrate": {
+    "azureFiles": false,
     "source": {
       "repository": "https://github.com/agent-substrate/substrate.git",
       "tag": "v1.0.0",
@@ -334,12 +336,99 @@ installation's `installation.json`, then run `substrate-aks plan NAME` and
 | Substrate services | No public ingress or load balancer |
 | ACR | Public endpoint; authentication required; admin and anonymous access disabled |
 | Blob | Public endpoints; authentication required; public Blob access and shared keys disabled |
+| Optional Azure Files | NFS 4.1 through a private endpoint; public access and shared keys disabled |
 | Runtime storage | Separate node/control identities with container-scoped grants |
 | Actor authorization | Trusted single tenant; no per-actor Blob or per-tenant image isolation |
 
-These are not private-endpoint or multi-tenant deployments. Cluster Entra access
+Other Azure services do not use private endpoints. Cluster Entra access
 also does not provide personal actor authorization; see
 [client authentication](operations.md#client-and-counter-demo).
+
+## External CSI volumes (preview)
+
+External volumes are off by default. Pass `--enable-external-volumes` to
+`init` or `setup` **when creating an installation**. This enables Substrate's
+`ExternalVolumes` preview and selects Azure Files unless you opt out.
+Resume without configuration flags. Saved installations keep their original
+settings. Changing storage mode on an installed cluster is not supported.
+
+| Flag | Saved setting | What setup does |
+| --- | --- | --- |
+| No storage flags | `substrate.azureFiles: false`, preview off | Skips the Files account, dedicated networking and external CSI driver. |
+| `--enable-external-volumes` | `substrate.externalVolumes: true`, `substrate.azureFiles: true`, `substrate.azureFilesUseDataPlaneApi: true` | Provisions private Azure Files NFS 4.1, publishes the CSI images to the installation's ACR, and installs `file.csi.azure.com` and the non-default `substrate-azurefile` StorageClass. |
+| `--enable-external-volumes --disable-azure-files` | `substrate.externalVolumes: true`, `substrate.azureFiles: false` | Enables only the preview for an operator-provided driver. |
+
+Azure Files supports **NFS only** on a new installation. Setup adds a dedicated
+VNet for both pools, a private endpoint, private DNS, and a PremiumV2_LRS
+FileStorage account. The AKS identity receives Network Contributor on the VNet.
+The CSI controller receives Storage Account Contributor on the Files account
+only. Nodes mount over the private network without an account key or transport
+encryption. Share soft delete is off. Each share provisions at least 32 GiB
+and remains billable until deleted, including while the actor is suspended.
+
+New installations use FileREST with OAuth for share creation and deletion.
+The driver expects `useDataPlaneAPI: "oauth"`, not the shared-key mode `"true"`.
+Use the installer's `images` stage: it builds the [pinned controller](architecture.md#optional-external-volumes)
+and saves its digest reference in `substrate.images.azureFilesController`.
+The same stage reads the sidecar tags from the pinned upstream manifests and
+resolves each distinct tag against MCR once. It saves the results in
+`substrate.images.azureFilesSidecars`. Rendering and `images --check` use those
+digests, not the tags. Fresh installations may differ if MCR moves a tag.
+
+Older records without `azureFilesUseDataPlaneApi` keep Azure Resource Manager
+and the release driver. The CLI explicitly sets both Bicep parameters; when
+running Bicep directly, `azureFilesNfs` and `azureFilesUseDataPlaneApi` default to true. See
+[Azure Files](../examples/azure-files/README.md) for actor and PVC examples.
+PostgreSQL and Blob snapshots are unchanged.
+
+### Operator-provided driver
+
+AKS's built-in storage classes alone are not enough: Substrate calls the driver
+directly instead of creating a Kubernetes PVC.
+
+1. Deploy a [compatible CSI driver](https://github.com/agent-substrate/substrate/blob/v1.0.0/docs/guides/csi-deployment.md).
+   Expose its controller to `ate-api-server` over gRPC with pod-identity mTLS.
+   The node plugin must tolerate `ate.dev/sandboxClass=microvm:NoSchedule` on
+   workers and mount host `/var/lib/ate` with bidirectional propagation.
+   `atelet` looks for `/var/lib/kubelet/plugins/<driverName>/csi.sock` unless
+   you set `spec.nodeSocketOverride` to another `unix://` socket visible to it.
+2. After setup, register the driver with `kubectl apply -f driver.yaml`.
+   Adapt this example to your controller Service and certificate. Use the name
+   reported by the driver for both `metadata.name` and `spec.driverName`.
+   The `provisioner` of your Kubernetes `StorageClass` must match that name.
+
+   ```yaml
+   apiVersion: ate.dev/v1
+   kind: CSIDriverConfig
+   metadata:
+     name: storage.csi.example.com
+   spec:
+     driverName: storage.csi.example.com
+     controllerEndpoint: tcp://csi-controller.storage.svc:50052
+     tls:
+       enabled: true
+       usePodIdentity: true
+       serverName: csi-controller.storage.svc
+   ```
+
+3. In a new [ActorTemplate](https://github.com/agent-substrate/substrate/blob/v1.0.0/docs/guides/csi-volumes.md),
+   reference the class by name and mount `data` in `containers[].volumeMounts`:
+
+   ```yaml
+   volumes:
+   - name: data
+     external:
+       template:
+         storageClassName: my-csi-class
+         capacityBytes: 1073741824
+   ```
+
+   Opt in on the client when creating both the template and the actor:
+
+   ```sh
+   kubectl ate --preview create actor-template -f template.yaml
+   kubectl ate --preview create actor ACTOR -a ATESPACE --template TEMPLATE
+   ```
 
 ## Source and image settings
 

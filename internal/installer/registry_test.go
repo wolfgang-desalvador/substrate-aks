@@ -27,6 +27,8 @@ func acrLoginReply() reply {
 
 func TestRegistryBootstrapKeepsFullDeploymentSeparate(t *testing.T) {
 	c := testConfig(t)
+	c.Substrate.AzureFiles = true
+	c.Substrate.AzureFilesUseDataPlaneAPI = true
 	r := script(t, accountReply(c), targetReply(), reply{contains: "group exists", output: "false"},
 		reply{contains: "deployment sub what-if", output: `{"status":"Succeeded","changes":[]}`})
 	if err := (App{Config: c, Runner: r}).ProvisionRegistry(t.Context(), true); err != nil {
@@ -48,8 +50,9 @@ func TestRegistryBootstrapKeepsFullDeploymentSeparate(t *testing.T) {
 	if err := json.Unmarshal(data, &params); err != nil {
 		t.Fatal(err)
 	}
-	if params.Parameters["registryOnly"].Value != true {
-		t.Fatal("registry bootstrap would also provision AKS")
+	if params.Parameters["registryOnly"].Value != true || params.Parameters["azureFilesNfs"].Value != false ||
+		params.Parameters["azureFilesUseDataPlaneApi"].Value != false {
+		t.Fatal("registry bootstrap would also provision AKS or Azure Files")
 	}
 }
 
@@ -160,6 +163,9 @@ type imageBuildRunner struct {
 
 func (r imageBuildRunner) Run(ctx context.Context, c Command) ([]byte, error) {
 	if strings.Join(c.Args, " ") == "git rev-parse HEAD" {
+		if strings.HasPrefix(filepath.Base(c.Dir), "azurefile-") {
+			return r.scriptedRunner.Run(ctx, c)
+		}
 		if strings.HasPrefix(filepath.Base(c.Dir), "plugin-") {
 			if err := os.CopyFS(c.Dir, os.DirFS("testdata/plugin")); err != nil {
 				r.t.Fatal(err)
@@ -221,8 +227,13 @@ func extraImageReplies(c Config, tag string) []reply {
 	const registry = "substratetest123.azurecr.io"
 	replies := []reply{
 		{contains: "go tool -n ko", output: testKo + "\n"},
-		{contains: testKo + " build --base-import-paths --tags " + tag + " ./demos/counter"},
 	}
+	if c.Substrate.AzureFilesUseDataPlaneAPI {
+		replies = append(replies, fetchReplies(Source{Repository: azureFilesSource().Repository, Commit: azureFilesControllerCommit})...)
+		replies = append(replies, reply{contains: testKo + " build --bare --tags " + azureFilesControllerCommit + " --ldflags",
+			output: registry + "/substrate/azurefile-controller:" + azureFilesControllerCommit + "@sha256:" + strings.Repeat("b", 64)})
+	}
+	replies = append(replies, reply{contains: testKo + " build --base-import-paths --tags " + tag + " ./demos/counter"})
 	replies = append(replies, fetchReplies(c.Substrate.PluginSource)...)
 	return append(replies,
 		reply{contains: testKo + " build --bare --tags " + tag + " ./cmd/azure-blob-objectstore-plugin",
@@ -230,13 +241,74 @@ func extraImageReplies(c Config, tag string) []reply {
 		reply{contains: "publish microvm-assets"})
 }
 
+const testSidecarManifest = `kind: Deployment
+spec:
+  template:
+    spec:
+      containers:
+      - image: mcr.microsoft.com/oss/v2/kubernetes-csi/azurefile-csi:v1.35.11
+      - image: mcr.microsoft.com/oss/v2/kubernetes-csi/csi-node-driver-registrar:v2.1.0
+      - image: mcr.microsoft.com/oss/v2/kubernetes-csi/csi-provisioner:v6.1.0
+      - image: mcr.microsoft.com/oss/v2/kubernetes-csi/csi-resizer:v2.2.0
+      - image: mcr.microsoft.com/oss/v2/kubernetes-csi/csi-snapshotter:v8.5.0
+      - image: mcr.microsoft.com/oss/v2/kubernetes-csi/livenessprobe:v2.19.0
+`
+
+func testSidecarPins() map[string]string {
+	pins := make(map[string]string)
+	for _, name := range azureFilesSidecarNames {
+		pins[azureFilesImageSource+"/"+name] = "sha256:" + checksum([]byte(name))
+	}
+	return pins
+}
+
+func TestAzureFilesSidecarTagsRejectConflictingVersions(t *testing.T) {
+	other := strings.Replace(testSidecarManifest, "livenessprobe:v2.19.0", "livenessprobe:v2.20.0", 1)
+	if _, err := azureFilesSidecarTags([]byte(testSidecarManifest + "---\n" + other)); err == nil || !strings.Contains(err.Error(), "conflicting") {
+		t.Fatalf("conflicting versions would share one Kustomize pin: %v", err)
+	}
+}
+
 func TestReleaseImagesImportVerifiedDigests(t *testing.T) {
 	c := testConfig(t)
+	c.Substrate.AzureFiles = true
+	c.Substrate.AzureFilesUseDataPlaneAPI = true
 	c.Substrate.Images = ImagesConfig{}
 	t.Setenv("PATH", "")
 	replies := []reply{accountReply(c), {contains: "group exists", output: "true"}, ownerReply(c), registryReply(c), acrLoginReply()}
 	replies = append(replies, fetchReplies(c.Substrate.Source)...)
 	replies = append(replies, releaseImportReplies(t, c, func(image releaseImage) string { return image.Digest })...)
+	pins := testSidecarPins()
+	output, err := json.Marshal(pins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies = append(replies, fetchReplies(azureFilesSource())...)
+	replies[len(replies)-1].effect = func(cmd Command) {
+		dir := filepath.Join(cmd.Dir, "deploy", azureFilesTag)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range []string{"rbac-csi-azurefile-controller", "csi-azurefile-driver", "csi-azurefile-controller", "csi-azurefile-node"} {
+			var data string
+			if file == "csi-azurefile-controller" || file == "csi-azurefile-node" {
+				data = testSidecarManifest
+			}
+			if err := os.WriteFile(filepath.Join(dir, file+".yaml"), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	replies = append(replies,
+		reply{contains: "publish resolve-sidecars", output: string(output), effect: func(cmd Command) {
+			args := strings.Join(cmd.Args, " ")
+			if strings.Count(args, azureFilesImageSource+"/") != 5 || !strings.Contains(args, "csi-provisioner:v6.1.0") ||
+				strings.Count(args, "livenessprobe:v2.19.0") != 1 || strings.Contains(args, "azurefile-csi:") {
+				t.Fatalf("expected each upstream sidecar tag exactly once: %s", args)
+			}
+		}},
+		reply{contains: "--source mcr.microsoft.com/oss/v2/kubernetes-csi/azurefile-csi@" + azureFilesImage().Digest},
+		reply{contains: "--image substrate/azurefile-csi:" + azureFilesTag, output: `{"digest":"` + azureFilesImage().Digest + `"}`})
 	replies = append(replies, extraImageReplies(c, c.Substrate.Source.Tag)...)
 	r := script(t, replies...)
 	assetsDir := filepath.Join(c.workspace(), "assets")
@@ -246,8 +318,10 @@ func TestReleaseImagesImportVerifiedDigests(t *testing.T) {
 		t.Fatal(err)
 	}
 	const registry = "substratetest123.azurecr.io"
-	if result.Images != (ImagesConfig{Repository: registry + "/substrate", Tag: DefaultTag,
-		Plugin: registry + "/substrate/plugins/objectstore/azure-blob@sha256:" + strings.Repeat("a", 64)}) || result.AssetsDir != assetsDir {
+	if !reflect.DeepEqual(result.Images, ImagesConfig{Repository: registry + "/substrate", Tag: DefaultTag,
+		AzureFilesSidecars:   pins,
+		AzureFilesController: registry + "/substrate/azurefile-controller@sha256:" + strings.Repeat("b", 64),
+		Plugin:               registry + "/substrate/plugins/objectstore/azure-blob@sha256:" + strings.Repeat("a", 64)}) || result.AssetsDir != assetsDir {
 		t.Fatalf("release images were not recorded at the release tag in the owned registry: %+v", result)
 	}
 	for _, call := range r.calls {
@@ -265,6 +339,10 @@ func TestReleaseImagesImportVerifiedDigests(t *testing.T) {
 		}
 		if strings.Contains(args, "./demos/counter") && !strings.Contains(env, "KO_DOCKER_REPO="+registry+"/substrate") {
 			t.Fatal("demo image was published outside the release image repository")
+		}
+		if strings.Contains(args, "./pkg/azurefileplugin") && (!strings.Contains(env, "KO_DOCKER_REPO="+registry+"/substrate/azurefile-controller") ||
+			!strings.Contains(env, "KO_DEFAULTBASEIMAGE="+azureFilesImageSource+"/azurefile-csi@"+azureFilesImage().Digest)) {
+			t.Fatal("controller lost its pinned base or owned repository")
 		}
 		if strings.Contains(args, "azure-blob-objectstore-plugin") && !strings.Contains(env, "KO_DOCKER_REPO="+registry+"/substrate/plugins/objectstore/azure-blob") {
 			t.Fatal("plugin image was published to the wrong repository")
@@ -304,7 +382,7 @@ func TestReleaseImagesRejectUnverifiedImports(t *testing.T) {
 			replies = append(replies, tc.replies(t, c)...)
 			r := script(t, replies...)
 			result, err := (App{Config: c, Runner: imageBuildRunner{r, t.TempDir()}, importWorkers: 1}).BuildImages(t.Context())
-			if err == nil || result != (BuildResult{}) {
+			if err == nil || !reflect.DeepEqual(result, BuildResult{}) {
 				t.Fatalf("unverified release images were accepted: %+v, %v", result, err)
 			}
 		})
@@ -367,7 +445,7 @@ func TestSourceImageBuild(t *testing.T) {
 			app := App{Config: c, Runner: imageBuildRunner{r, assetsDir}}
 			result, err := app.BuildImages(t.Context())
 			if failPush {
-				if !errors.Is(err, wantErr) || result != (BuildResult{}) {
+				if !errors.Is(err, wantErr) || !reflect.DeepEqual(result, BuildResult{}) {
 					t.Fatalf("push failure returned usable configuration: %+v, %v", result, err)
 				}
 				return
@@ -492,6 +570,7 @@ func TestSaveBuildResultPreservesDeploymentAndRejectsConcurrentEdits(t *testing.
 	for _, changed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "save", true: "concurrent edit"}[changed], func(t *testing.T) {
 			c := testConfig(t)
+			c.Substrate.AzureFiles = true
 			c.Substrate.Images = ImagesConfig{}
 			path := filepath.Join(c.Installation.Dir, "installation.json")
 			data, err := json.Marshal(c)
@@ -512,6 +591,7 @@ func TestSaveBuildResultPreservesDeploymentAndRejectsConcurrentEdits(t *testing.
 				}
 			}
 			result := BuildResult{Images: testConfig(t).Substrate.Images, AssetsDir: "/test/assets"}
+			result.Images.AzureFilesSidecars = testSidecarPins()
 			err = SaveBuildResult(path, expected, result)
 			if changed {
 				after, readErr := os.ReadFile(path)

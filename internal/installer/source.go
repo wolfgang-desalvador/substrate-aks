@@ -31,11 +31,19 @@ func fingerprint(c Config, i Infrastructure) string {
 		c.Substrate.Source, c.Substrate.PluginSource, c.Substrate.Images.Repository, c.Substrate.Images.Tag,
 		c.Substrate.Images.Plugin, c.Substrate.Runtime.AssetsDir,
 	}
+	var driverCommit string
+	if c.Substrate.AzureFiles {
+		driverCommit = azureFilesSource().Commit
+	}
 	data, _ := json.Marshal(struct {
-		Source         sourceSettings
-		Infrastructure Infrastructure
-		Adapter        int
-	}{source, i, 6})
+		Source               sourceSettings
+		Infrastructure       Infrastructure
+		Adapter              int
+		ExternalVolumes      bool              `json:"externalVolumes,omitempty"`
+		AzureFilesCommit     string            `json:"azureFilesCommit,omitempty"`
+		AzureFilesController string            `json:"azureFilesController,omitempty"`
+		AzureFilesSidecars   map[string]string `json:"azureFilesSidecars,omitempty"`
+	}{source, i, 6, c.Substrate.ExternalVolumesEnabled(), driverCommit, c.Substrate.Images.AzureFilesController, c.Substrate.Images.AzureFilesSidecars})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -60,7 +68,12 @@ func (a App) prepare(ctx context.Context, i Infrastructure) (string, error) {
 		if err := json.Unmarshal(data, &p); err != nil {
 			return "", err
 		}
-		if p.Fingerprint != fp || len(p.Files) != 6 {
+		wantFiles := 6
+		if a.Config.Substrate.AzureFiles {
+			wantFiles++
+		}
+		_, hasAzureFiles := p.Files[azureFilesManifest]
+		if p.Fingerprint != fp || len(p.Files) != wantFiles || hasAzureFiles != a.Config.Substrate.AzureFiles {
 			return "", errors.New("managed source marker is inconsistent; do not modify managed checkouts")
 		}
 		for rel, want := range p.Files {
@@ -99,7 +112,7 @@ func (a App) prepare(ctx context.Context, i Infrastructure) (string, error) {
 			return "", err
 		}
 		for _, path := range strings.Split(string(untracked), "\x00") {
-			if path != "" && path != ".substrate-aks-prepared.json" {
+			if path != "" && path != ".substrate-aks-prepared.json" && !(hasAzureFiles && path == azureFilesManifest) {
 				return "", fmt.Errorf("unexpected untracked source file at %q; remove %s to fetch it again", path, dest)
 			}
 		}
@@ -141,6 +154,12 @@ func (a App) prepare(ctx context.Context, i Infrastructure) (string, error) {
 	paths, err := adaptSource(stage, a.Config, plugin)
 	if err != nil {
 		return "", err
+	}
+	if a.Config.Substrate.AzureFiles {
+		if err := a.prepareAzureFiles(ctx, stage, i); err != nil {
+			return "", err
+		}
+		paths = append(paths, azureFilesManifest)
 	}
 	p := prepared{Fingerprint: fp, Files: map[string]string{}}
 	for _, rel := range paths {
@@ -211,6 +230,9 @@ func (a App) upstream(ctx context.Context, root string, args ...string) error {
 		// replaces, so these placeholders are never used.
 		"--gcp-project-id", transferPlaceholderProject,
 		"--snapshot-transfer-gsa-name", transferPlaceholderAccount)
+	if c.Substrate.ExternalVolumesEnabled() {
+		command = append(command, "--preview=ExternalVolumes")
+	}
 	if args[1] == "ate-system" {
 		// ate-setup would stage microVM assets to GCS; the installer uploads
 		// them to Blob storage and applies the microvm SandboxConfig itself.

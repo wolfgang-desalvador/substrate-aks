@@ -75,7 +75,7 @@ func TestInitDoesNotOverwriteAndCreatesValidConfig(t *testing.T) {
 		"--subscription", "22222222-2222-4222-8222-222222222222",
 		"--asset-publisher-object-id", "33333333-3333-4333-8333-333333333333",
 		"--operator-object-id", defaultPublisher,
-		"--api-cidr", "203.0.113.8/32"}
+		"--api-cidr", "203.0.113.8/32", "--enable-external-volumes"}
 	var out bytes.Buffer
 	if err := run(t.Context(), args, &out, &out); err != nil {
 		t.Fatal(err)
@@ -86,6 +86,9 @@ func TestInitDoesNotOverwriteAndCreatesValidConfig(t *testing.T) {
 	}
 	if c.Substrate.Source.Commit != installer.DefaultCommit {
 		t.Fatal("init did not select the experimental pin")
+	}
+	if !c.Substrate.ExternalVolumes || !c.Substrate.AzureFiles {
+		t.Fatal("external volumes should select Azure Files by default")
 	}
 	if c.AKS.Operator == nil || c.AKS.Operator.ObjectID != defaultPublisher || c.AKS.Operator.PrincipalType != "User" {
 		t.Fatal("new configuration did not enable the explicitly selected Entra operator")
@@ -103,6 +106,41 @@ func TestInitDoesNotOverwriteAndCreatesValidConfig(t *testing.T) {
 	}
 	if !bytes.Equal(first, last) {
 		t.Fatal("existing configuration changed")
+	}
+}
+
+func TestInitAzureFilesSelection(t *testing.T) {
+	bin := t.TempDir()
+	fakeTool(t, bin, "az", `test "$1" = rest || exit 19; printf '%s' '`+testRegionsJSON+`'`)
+	t.Setenv("PATH", bin)
+	for _, tc := range []struct {
+		name           string
+		flags          []string
+		files, preview bool
+	}{
+		{"default", nil, false, false},
+		{"external volumes", []string{"--enable-external-volumes"}, true, true},
+		{"external volumes disabled", []string{"--enable-external-volumes=false"}, false, false},
+		{"opt out", []string{"--disable-azure-files"}, false, false},
+		{"explicit enable", []string{"--enable-external-volumes", "--enable-azure-files"}, true, true},
+		{"explicit false", []string{"--enable-external-volumes", "--enable-azure-files=false"}, false, true},
+		{"custom driver", []string{"--disable-azure-files", "--enable-external-volumes"}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := testRecord(t, "files-test")
+			args := []string{"init", "files-test", "--subscription", defaultSubscription,
+				"--identity-object-id", defaultPublisher, "--operator-object-id", defaultPublisher,
+				"--api-cidr", "203.0.113.8/32"}
+			var out bytes.Buffer
+			if err := run(t.Context(), append(args, tc.flags...), &out, &out); err != nil {
+				t.Fatal(err)
+			}
+			c, err := installer.LoadConfig(path)
+			if err != nil || c.Substrate.AzureFiles != tc.files || c.Substrate.AzureFilesUseDataPlaneAPI != tc.files ||
+				c.Substrate.ExternalVolumes != tc.preview || c.Substrate.ExternalVolumesEnabled() != tc.preview {
+				t.Fatalf("unexpected saved storage configuration: %+v, %v", c.Substrate, err)
+			}
+		})
 	}
 }
 
@@ -220,7 +258,7 @@ esac
 		t.Fatal(err)
 	}
 	reset, err := installer.LoadConfig(path)
-	if err != nil || reset.Substrate.Images != (installer.ImagesConfig{}) ||
+	if err != nil || !reset.Substrate.Images.Empty() ||
 		reset.Installation.ID != c.Installation.ID || !strings.Contains(out.String(), "Cleared saved image references") {
 		t.Fatalf("reset did not provide a usable setup recovery path: %+v, %v, %s", reset.Substrate.Images, err, &out)
 	}
@@ -304,6 +342,9 @@ func TestInstallationNameArguments(t *testing.T) {
 		{"name flag", "installation not found: missing", []string{"status", "--name", "missing"}},
 		{"flags around name", "unknown container engine", []string{"doctor", "--azure", "missing", "--container-engine", "bogus"}},
 		{"conflicting names", "given twice", []string{"status", "one", "--name", "two"}},
+		{"conflicting storage flags", "mutually exclusive", []string{"setup", "one", "--disable-azure-files", "--enable-azure-files"}},
+		{"Azure Files without preview", "requires --enable-external-volumes", []string{"init", "one", "--enable-azure-files"}},
+		{"Azure Files with preview disabled", "requires --enable-external-volumes", []string{"setup", "one", "--enable-azure-files", "--enable-external-volumes=false"}},
 		{"invalid name", `installation name "Bad_Name"`, []string{"status", "Bad_Name"}},
 		{"extra arguments", "unexpected arguments", []string{"status", "one", "two"}},
 		{"destroy needs a name", "destroy requires the installation NAME", []string{"destroy", "--confirm-delete", "x"}},
@@ -330,7 +371,7 @@ func TestCommandsResolveTheOnlyInstallationOrRequireAChoice(t *testing.T) {
 	}
 	var out bytes.Buffer
 	if err := initialize(home, c.Azure.SubscriptionID, c.Azure.AssetPublisherObjectID, "", "203.0.113.8/32",
-		"substrate-other", "eastus2", false, nil, "", "", &out); err != nil {
+		"substrate-other", "eastus2", false, volumeOptions{}, nil, "", "", &out); err != nil {
 		t.Fatal(err)
 	}
 	err = run(t.Context(), []string{"status"}, &out, &out)

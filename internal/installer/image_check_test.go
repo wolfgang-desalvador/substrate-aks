@@ -40,6 +40,63 @@ func installGuardReplies(t *testing.T, c Config, record string) []reply {
 		reply{contains: "get configmap substrate-aks-install", output: record})
 }
 
+func TestAzureFilesCheckUsesSavedSidecars(t *testing.T) {
+	c := testConfig(t)
+	c.Substrate.AzureFiles = true
+	c.Substrate.Images.Repository = "substratetest123.azurecr.io/substrate"
+	c.Substrate.Images.AzureFilesSidecars = testSidecarPins()
+	replies := []reply{accountReply(c), {contains: "group exists", output: "true"}, ownerReply(c), registryReply(c),
+		{contains: "--image substrate/azurefile-csi:" + azureFilesTag, output: `{"digest":"` + azureFilesImage().Digest + `"}`}, acrLoginReply()}
+	replies = append(replies, fetchReplies(c.Substrate.Source)...)
+	replies = append(replies, reply{contains: "publish check-images", output: `{"status":"available","expected":18,"checked":18}`,
+		effect: func(cmd Command) {
+			for image, digest := range c.Substrate.Images.AzureFilesSidecars {
+				if !strings.Contains(strings.Join(cmd.Args, " "), image+"@"+digest) {
+					t.Errorf("check did not reuse saved digest for %s", image)
+				}
+			}
+		}})
+	r := script(t, replies...)
+	if err := (App{Config: c, Runner: imageBuildRunner{r, t.TempDir()}}).CheckImages(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fp := fingerprint(c, testInfrastructure())
+	probe := azureFilesImageSource + "/livenessprobe"
+	c.Substrate.Images.AzureFilesSidecars[probe] = "sha256:" + strings.Repeat("d", 64)
+	if fingerprint(c, testInfrastructure()) == fp {
+		t.Fatal("changing a sidecar digest reused a stale manifest fingerprint")
+	}
+	c.Substrate.Images.AzureFilesSidecars[probe] = "latest"
+	if err := c.ValidateInstall(); err == nil {
+		t.Fatal("accepted a mutable sidecar reference")
+	}
+	delete(c.Substrate.Images.AzureFilesSidecars, probe)
+	if err := c.ValidateInstall(); err == nil {
+		t.Fatal("accepted an incomplete sidecar inventory")
+	}
+}
+
+func TestAzureFilesOAuthRequiresVerifiedController(t *testing.T) {
+	c := testConfig(t)
+	c.Substrate.AzureFiles = true
+	c.Substrate.AzureFilesUseDataPlaneAPI = true
+	c.Substrate.Images.Repository = "substratetest123.azurecr.io/substrate"
+	digest := "sha256:" + strings.Repeat("b", 64)
+	for _, image := range []string{"", "example.invalid/azurefile-controller@" + digest, c.Substrate.Images.Repository + "/azurefile-controller:master"} {
+		c.Substrate.Images.AzureFilesController = image
+		if err := c.ValidateInstall(); err == nil {
+			t.Fatalf("accepted unpinned or misplaced controller %q", image)
+		}
+	}
+	c.Substrate.Images.AzureFilesController = c.Substrate.Images.Repository + "/azurefile-controller@" + digest
+	r := script(t, accountReply(c), reply{contains: "group exists", output: "true"}, ownerReply(c), registryReply(c),
+		reply{contains: "--image substrate/azurefile-csi:" + azureFilesTag, output: `{"digest":"` + azureFilesImage().Digest + `"}`},
+		reply{contains: "--image substrate/azurefile-controller@" + digest, output: `{"digest":"wrong"}`})
+	if err := (App{Config: c, Runner: r}).CheckImages(t.Context()); err == nil || !strings.Contains(err.Error(), "azurefile-controller") {
+		t.Fatalf("did not reject mismatched controller digest: %v", err)
+	}
+}
+
 func TestSavedImagesInRecreatedRegistry(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, message string
@@ -192,7 +249,7 @@ func TestDestroyRecreateAndRecoverSavedImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	recovered, err := LoadConfig(path)
-	if err != nil || recovered.Substrate.Images != (ImagesConfig{}) || recovered.Installation.ID != c.Installation.ID {
+	if err != nil || !recovered.Substrate.Images.Empty() || recovered.Installation.ID != c.Installation.ID {
 		t.Fatalf("complete teardown did not permit explicit image recovery: %+v, %v", recovered.Substrate.Images, err)
 	}
 }

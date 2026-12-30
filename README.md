@@ -19,7 +19,7 @@
 A guided installer creates a dedicated AKS cluster, container registry, Blob
 storage, and identities, then installs Agent Substrate with the
 [Azure Blob object-store plugin](https://github.com/agent-substrate-plugins/objectstore-azure-blob)
-for snapshot storage.
+for snapshot storage. Add `--enable-external-volumes` for private Azure Files NFS.
 
 - **Preview before you pay.** Setup checks your tools, quota, and permissions,
   then previews the Azure infrastructure and waits for your approval before each
@@ -68,7 +68,9 @@ the microVM node once the cluster exists. Docker with buildx or Podman is needed
 > **What it costs:** the default cluster has two `Standard_D4s_v6` nodes, about
 > $0.40/hour combined at `eastus2` pay-as-you-go rates, plus disks, a Basic
 > container registry, Blob storage, and a Standard load balancer with its
-> outbound public IP. [Tear down](#tear-down) when you are done.
+> outbound public IP. Optional Azure Files adds a private endpoint, private DNS and a
+> PremiumV2_LRS account. Each provisioned NFS share is at least 32 GiB.
+> [Tear down](#tear-down) when you are done.
 
 ### 2. Run setup
 
@@ -104,6 +106,8 @@ choices are saved as a named installation in your user state directory, so
 | `bin/substrate-aks setup NAME` | Resume or reconcile a saved installation |
 | `bin/substrate-aks setup --accessible` | Screen-reader-friendly, line-oriented prompts |
 | `bin/substrate-aks setup --api-cidr YOUR_PUBLIC_IPV4/32` | Set API access explicitly instead of detecting your IP |
+| `bin/substrate-aks setup files-demo --enable-external-volumes --with-demo` | Install the counter demo alongside [Azure Files NFS 4.1](examples/azure-files/README.md) |
+| `bin/substrate-aks setup NAME --enable-external-volumes --disable-azure-files` | Enable the preview for an operator-provided CSI driver |
 | `bin/substrate-aks setup --yes --with-demo` | Install `substrate-dev` without prompts; accepts billing and selects the kube-context |
 
 Use `NO_COLOR=1` for plain output. See [configuration](docs/configuration.md)
@@ -133,6 +137,7 @@ deploy them. See [architecture](docs/architecture.md) for the full picture.
 | Database | Bundled PostgreSQL with a 32 GiB Azure Disk; no HA or backups |
 | Images | Release images imported into a private Azure Container Registry (ACR); the demo and Azure Blob plugin images are built with ko and pushed there |
 | Storage | Azure Blob containers for snapshots and runtime assets, served by the Azure Blob object-store plugin |
+| [External actor volumes](docs/configuration.md#external-csi-volumes-preview) | Off by default. `--enable-external-volumes` installs Azure Files NFS 4.1 unless paired with `--disable-azure-files` |
 | Demo | Optional counter microVM workload |
 
 > [!IMPORTANT]

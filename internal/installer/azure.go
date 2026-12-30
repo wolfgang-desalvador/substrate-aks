@@ -18,15 +18,23 @@ const ownershipTag = "substrate-aks-installation"
 var errGroupAbsent = errors.New("installation resource group does not exist")
 
 type Infrastructure struct {
-	ClusterName        string `json:"clusterName"`
-	ResourceGroup      string `json:"resourceGroup"`
+	ClusterName        string                    `json:"clusterName"`
+	ResourceGroup      string                    `json:"resourceGroup"`
+	StorageAccount     string                    `json:"storageAccount"`
+	AccountURL         string                    `json:"accountUrl"`
+	SnapshotsContainer string                    `json:"snapshotsContainer"`
+	AssetsContainer    string                    `json:"assetsContainer"`
+	NodeClientID       string                    `json:"nodeClientId"`
+	ControlClientID    string                    `json:"controlClientId"`
+	TenantID           string                    `json:"tenantId"`
+	AzureFiles         *AzureFilesInfrastructure `json:"azureFiles,omitempty"`
+}
+
+type AzureFilesInfrastructure struct {
+	Protocol           string `json:"protocol"`
+	UseDataPlaneAPI    bool   `json:"useDataPlaneApi,omitempty"`
 	StorageAccount     string `json:"storageAccount"`
-	AccountURL         string `json:"accountUrl"`
-	SnapshotsContainer string `json:"snapshotsContainer"`
-	AssetsContainer    string `json:"assetsContainer"`
-	NodeClientID       string `json:"nodeClientId"`
-	ControlClientID    string `json:"controlClientId"`
-	TenantID           string `json:"tenantId"`
+	ControllerClientID string `json:"controllerClientId"`
 }
 
 type App struct {
@@ -227,7 +235,7 @@ func (a App) provision(ctx context.Context, whatIf, registryOnly bool) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	for _, name := range []string{"main.bicep", "resources.bicep", "registry.bicep"} {
+	for _, name := range []string{"main.bicep", "resources.bicep", "registry.bicep", "azure-files.bicep", "nfs-network.bicep"} {
 		data, err := infra.Files.ReadFile(name)
 		if err != nil {
 			return err
@@ -251,6 +259,8 @@ func (a App) provision(ctx context.Context, whatIf, registryOnly bool) error {
 		"snapshotReaderObjectId":      c.Azure.SnapshotReaderObjectID,
 		"snapshotReaderPrincipalType": c.readerPrincipalType(),
 		"registryOnly":                registryOnly,
+		"azureFilesNfs":               c.Substrate.AzureFiles && !registryOnly,
+		"azureFilesUseDataPlaneApi":   c.Substrate.AzureFilesUseDataPlaneAPI && !registryOnly,
 	} {
 		params[key] = map[string]any{"value": value}
 	}
@@ -345,6 +355,13 @@ func (a App) infrastructure(ctx context.Context) (Infrastructure, error) {
 	var i Infrastructure
 	if err := json.Unmarshal(data, &i); err != nil {
 		return i, err
+	}
+	files := i.AzureFiles
+	if (files != nil) != a.Config.Substrate.AzureFiles || files != nil &&
+		(!regexpStorageAccount(files.StorageAccount) || files.StorageAccount == i.StorageAccount ||
+			files.Protocol != "nfs" || files.UseDataPlaneAPI != a.Config.Substrate.AzureFilesUseDataPlaneAPI ||
+			!uuidPattern.MatchString(files.ControllerClientID)) {
+		return i, errors.New("Azure Files deployment outputs are missing or inconsistent with this installation")
 	}
 	if i.ClusterName != a.Config.AKS.ClusterName || i.ResourceGroup != a.Config.Azure.ResourceGroup ||
 		!regexpStorageAccount(i.StorageAccount) || !uuidPattern.MatchString(i.TenantID) ||

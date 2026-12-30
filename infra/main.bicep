@@ -32,6 +32,8 @@ param operatorObjectId string = ''
 @allowed(['User', 'ServicePrincipal', 'Group'])
 param operatorPrincipalType string = 'User'
 param registryOnly bool = false
+param azureFilesNfs bool = true
+param azureFilesUseDataPlaneApi bool = true
 
 resource group 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   name: resourceGroupName
@@ -73,6 +75,8 @@ module resources 'resources.bicep' = if (!registryOnly) {
     operatorObjectId: operatorObjectId
     operatorPrincipalType: operatorPrincipalType
     registryName: registry.outputs.registryName
+    azureFilesNfs: azureFilesNfs
+    azureFilesUseDataPlaneApi: azureFilesUseDataPlaneApi
   }
 }
 

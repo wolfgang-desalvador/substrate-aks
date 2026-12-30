@@ -1,0 +1,30 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+- envoy.yaml
+- registration.yaml
+patches:
+- path: controller.yaml
+- path: node.yaml
+- path: rbac.yaml
+# NFS mounts use private network access, not application pod tokens.
+- target:
+    kind: CSIDriver
+    name: file.csi.azure.com
+  patch: |-
+    - op: remove
+      path: /spec/tokenRequests
+    - op: replace
+      path: /spec/requiresRepublish
+      value: false
+    - op: replace
+      path: /spec/volumeLifecycleModes
+      value: [Persistent]
+images:
+- name: mcr.microsoft.com/oss/v2/kubernetes-csi/azurefile-csi
+  newName: {{.AzureFiles.Image}}
+  digest: {{.AzureFiles.Digest}}
+{{- range $image, $digest := .AzureFiles.Sidecars}}
+- name: {{$image}}
+  digest: {{$digest}}
+{{- end}}

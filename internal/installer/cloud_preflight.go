@@ -121,7 +121,7 @@ func (a App) CloudPreflight(ctx context.Context) error {
 			return err
 		}
 	}
-	for _, action := range []string{
+	actions := []string{
 		"Microsoft.Resources/subscriptions/resourceGroups/write",
 		"Microsoft.Resources/deployments/write",
 		"Microsoft.Authorization/roleAssignments/write",
@@ -132,7 +132,23 @@ func (a App) CloudPreflight(ctx context.Context) error {
 		"Microsoft.Storage/storageAccounts/blobServices/containers/write",
 		"Microsoft.ManagedIdentity/userAssignedIdentities/write",
 		"Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/write",
-	} {
+	}
+	if a.Config.Substrate.AzureFiles {
+		actions = append(actions,
+			"Microsoft.ManagedIdentity/userAssignedIdentities/assign/action",
+			"Microsoft.Network/virtualNetworks/write",
+			"Microsoft.Network/virtualNetworks/subnets/write",
+			"Microsoft.Network/virtualNetworks/subnets/join/action",
+			"Microsoft.Network/virtualNetworks/join/action",
+			"Microsoft.Network/privateEndpoints/write",
+			"Microsoft.Network/privateEndpoints/privateDnsZoneGroups/write",
+			"Microsoft.Network/privateDnsZones/write",
+			"Microsoft.Network/privateDnsZones/join/action",
+			"Microsoft.Network/privateDnsZones/virtualNetworkLinks/write",
+			"Microsoft.Storage/storageAccounts/fileServices/write",
+			"Microsoft.Storage/storageAccounts/privateEndpointConnectionsApproval/action")
+	}
+	for _, action := range actions {
 		if !resourcePermissions.allows(action) {
 			return fmt.Errorf("permission %s is missing for the installation resource group; obtain the required deployment/role-assignment rights before provisioning", action)
 		}

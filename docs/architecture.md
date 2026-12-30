@@ -22,7 +22,7 @@ installer code.
 ## Azure resources
 
 Each installation's [Bicep templates](../infra) create one resource group. Every
-grant is scoped to the resource it covers, and storage access uses workload
+grant is scoped to the resource it covers, and Blob access uses workload
 identity rather than account keys.
 
 ```mermaid
@@ -59,6 +59,48 @@ upload identity (`--identity-object-id`). The operator (`--operator-object-id`)
 gets only AKS RBAC Cluster Admin. Both default to the signed-in user. An
 optional snapshot reader gets read-only access to the snapshots container. See
 [Azure identity and permissions](configuration.md#azure-identity-and-permissions).
+
+## Optional external volumes
+
+Without `--enable-external-volumes`, a new installation skips external CSI.
+With that flag, Azure Files is the default driver. Add `--disable-azure-files`
+to supply your own driver instead.
+
+The Azure Files integration adds a private PremiumV2_LRS FileStorage account and
+a federated controller identity through [Bicep](../infra/azure-files.bicep).
+The [network module](../infra/nfs-network.bicep) places both pools in the
+installation's VNet, grants the AKS identity Network Contributor on that VNet
+and links the private Files DNS zone. The AKS managed Files add-on stays
+disabled. The installer imports the node driver by digest into ACR and renders the
+[Azure Files component](../deploy/components/azure-files) against the pinned
+upstream `v1.35.11` Linux manifests. The controller uses a projected workload
+identity token so admission does not strip its Substrate serving certificate.
+
+After `ate-setup` installs the CRDs and signers, the installer applies the
+Service before the controller, then waits for the controller and node pods and
+kubelet registration. A failed rollout leaves the full install retryable.
+The driver serves two paths:
+
+- `ate-api-server` calls the controller through Envoy over mTLS. `atelet`
+  uses the default node socket and mounts under `/var/lib/ate`. Each external
+  actor volume gets a share on first resume, without a Kubernetes PVC.
+- The upstream provisioner handles `substrate-azurefile` PVCs. The registrar
+  connects kubelet to the same node driver. The resizer and snapshotter remain
+  on the controller. Kubernetes' default StorageClass does not change.
+
+The node plugin mounts NFS 4.1 over the private endpoint without Azure
+credentials. `networkEndpointType: privateEndpoint` prevents the driver
+from configuring service endpoints on the subnet. Bicep owns networking.
+
+New installations manage shares through FileREST with workload identity
+(`useDataPlaneAPI: "oauth"`). The v1.35.11 controller omits the NFS protocol
+on this path. The installer builds the controller from
+[master commit dd2747c0](https://github.com/kubernetes-sigs/azurefile-csi-driver/commit/dd2747c070931effbbfce02fca32453a1e3716c3)
+with [the NFS fix](https://github.com/kubernetes-sigs/azurefile-csi-driver/pull/3512)
+using ko and the digest-pinned v1.35.11 runtime base. It records the resulting
+ACR digest and keeps v1.35.11 on the nodes. Saved ARM installations keep the
+release controller. Both modes disable shared keys and use the same NFS mounts.
+See [configuration](configuration.md#external-csi-volumes-preview).
 
 ## Implemented today versus target architecture
 

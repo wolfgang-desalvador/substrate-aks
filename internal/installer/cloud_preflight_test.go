@@ -27,6 +27,17 @@ func cloudReplies(c Config) []reply {
 	}
 }
 
+func TestNFSRequiresPrivateEndpointPermissions(t *testing.T) {
+	c := testConfig(t)
+	c.Substrate.AzureFiles = true
+	replies := cloudReplies(c)[:4]
+	replies[3].output = `{"value":[{"actions":["*"],"notActions":["Microsoft.Network/privateEndpoints/*"]}]}`
+	err := (App{Config: c, Runner: script(t, replies...)}).CloudPreflight(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "privateEndpoints/write") {
+		t.Fatalf("missing private endpoint permission not reported: %v", err)
+	}
+}
+
 func TestCloudPreflightStableBaselinePattern(t *testing.T) {
 	for _, tc := range []struct {
 		size string

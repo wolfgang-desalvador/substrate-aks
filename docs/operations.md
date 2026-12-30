@@ -34,7 +34,8 @@ flags with `ARGS`, for example `make setup ARGS="--accessible"`.
 
 Plain `setup` creates a new installation and asks for its name; names that are
 already saved are rejected. `setup NAME` resumes or reconciles that saved
-installation.
+installation. To include [Azure Files NFS](configuration.md#external-csi-volumes-preview),
+use `make setup ARGS="NAME --enable-external-volumes"` when creating the installation.
 
 ### What setup does
 
@@ -242,13 +243,21 @@ published for the pinned release is labelled as built from the pinned commit,
 then imports each one into ACR by digest with `az acr import`, up to four at a
 time, and verifies each imported digest. It attempts every image and reports
 all failures together. It builds the counter demo image, which releases do not publish, and the Azure Blob plugin
-image with ko. Neither needs Docker or Podman. Importing uses the upload
+image with ko. For Azure Files OAuth it also builds the controller from a
+pinned source commit and imports the release node image. None of these steps
+needs Docker or Podman. Importing uses the upload
 identity's `Container Registry Data Importer and Data Reader` grant. It writes
 images only through import, as `AcrPush` already allows, and cannot change the
 registry's settings. It assembles runtime assets with the pinned `ate-setup`
 unless `assetsDir` is set, in which case it verifies the supplied files without
 overwriting them. Image settings are saved only after the imports, builds, and
 checksum checks succeed.
+
+For Azure Files, `images` also needs read access to MCR to resolve the
+provisioner, snapshotter, resizer, node registrar and liveness probe. The
+cluster pulls these sidecars from MCR by the saved digests. Older installations
+without saved sidecar digests can reuse their verified prepared manifests;
+the installer will not silently resolve new tags to rebuild a missing cache.
 
 **Source builds.** With `"imageSource": "source"`, `images` builds the release
 images from the pinned commit instead, with Docker buildx or Podman (rootless

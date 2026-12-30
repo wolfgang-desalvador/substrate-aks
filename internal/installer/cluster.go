@@ -62,7 +62,7 @@ func (a App) RuntimePrerequisites(ctx context.Context) error {
 		}
 		return nil
 	}
-	if a.Config.Substrate.Images != (ImagesConfig{}) {
+	if !a.Config.Substrate.Images.Empty() {
 		return errors.New("prebuilt images require substrate.runtime.assetsDir with the four matching amd64 runtime assets")
 	}
 	// The pinned source's ate-setup assembles the assets in Go; Doctor checks Go.
@@ -417,6 +417,11 @@ func (a App) Install(ctx context.Context, component string) error {
 	}
 	if err := a.upstream(ctx, root, "deploy", component); err != nil {
 		return err
+	}
+	if component == "ate-system" && a.Config.Substrate.AzureFiles {
+		if err := a.installAzureFiles(ctx, root); err != nil {
+			return err
+		}
 	}
 	a.progress("Configuring the microVM sandbox")
 	if _, err := a.kubectl(ctx, sandbox, "apply", "-f", "-"); err != nil {

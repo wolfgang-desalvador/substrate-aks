@@ -77,10 +77,29 @@ func (a App) CheckImages(ctx context.Context) error {
 			host, _, _ := strings.Cut(image, "/")
 			azureRegistry = azureRegistry || strings.HasSuffix(host, ".azurecr.io")
 		}
-		if !azureRegistry {
+		if !azureRegistry && !s.AzureFiles {
 			return nil
 		}
 		r, err := a.registry(ctx)
+		if s.AzureFiles {
+			if err != nil {
+				return err
+			}
+			if s.Images.Repository != r.LoginServer+"/substrate" {
+				return errors.New("Azure Files requires images published to the installation's ACR by the images command")
+			}
+			image := azureFilesImage()
+			if err := a.verifyImport(ctx, r, "substrate/"+image.Name+":"+azureFilesTag, image); err != nil {
+				return err
+			}
+			if s.AzureFilesUseDataPlaneAPI {
+				_, digest, _ := strings.Cut(s.Images.AzureFilesController, "@")
+				controller := releaseImage{Name: azureFilesControllerName, Digest: digest}
+				if err := a.verifyImport(ctx, r, "substrate/"+controller.Name+"@"+digest, controller); err != nil {
+					return err
+				}
+			}
+		}
 		if errors.Is(err, errGroupAbsent) {
 			a.progress("Installation resource group is absent; checking saved images with existing registry credentials")
 		} else if err != nil {
@@ -119,13 +138,19 @@ func (a App) CheckImages(ctx context.Context) error {
 		return err
 	}
 	return a.imageCheckStep(ctx, "inventory", imageCheckInventory, func() error {
-		a.progress("Verifying the pinned release image inventory, the demo image and the Azure plugin digest")
+		a.progress("Verifying the pinned release image inventory, the demo image and saved image digests")
+		args := []string{"go", "run", "./cmd/ate-setup", "publish", "check-images",
+			s.Images.Repository, s.Images.Tag, s.Images.Plugin, ownedHost, dockerDir}
+		if len(s.Images.AzureFilesSidecars) != 0 {
+			for _, name := range azureFilesSidecarNames {
+				image := azureFilesImageSource + "/" + name
+				args = append(args, image+"@"+s.Images.AzureFilesSidecars[image])
+			}
+		}
 		data, err := a.Runner.Run(ctx, Command{
-			Dir: root,
-			Args: []string{"go", "run", "./cmd/ate-setup", "publish", "check-images",
-				s.Images.Repository, s.Images.Tag, s.Images.Plugin, ownedHost, dockerDir,
-				"--no-dev-env", "--no-report-defaults"},
-			Env: []string{"NO_DEV_ENV=1", "VERSION=" + s.Images.Tag},
+			Dir:  root,
+			Args: append(args, "--no-dev-env", "--no-report-defaults"),
+			Env:  []string{"NO_DEV_ENV=1", "VERSION=" + s.Images.Tag},
 		})
 		if err != nil {
 			return fmt.Errorf("running the pinned image checker (no images or install checkpoints changed): %w", err)

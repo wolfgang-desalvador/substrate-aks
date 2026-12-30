@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: azurefile-check
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: substrate-azurefile
+  resources:
+    requests:
+      storage: 32Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: azurefile-check
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  containers:
+  - name: check
+    image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1@sha256:a9155b13325b2abef48e71de77bb8ac015412a566829f621d06bfae5c699b1b9
+    command: [sh, -ec, 'grep " /data nfs4 " /proc/mounts && echo mounted > /data/check && grep -x mounted /data/check']
+    volumeMounts:
+    - name: data
+      mountPath: /data
+  volumes:
+  - name: data
+    persistentVolumeClaim:
+      claimName: azurefile-check

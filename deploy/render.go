@@ -48,7 +48,7 @@ type External struct {
 
 // Values supplies runtime configuration, not Kubernetes object structure.
 type Values struct {
-	// Component selects actor-images, postgres, telemetry or demo, or is
+	// Component selects actor-images, postgres, telemetry, azure-files or demo, or is
 	// empty to apply only External components.
 	Component string
 	// External components apply before Component, in order.
@@ -58,6 +58,16 @@ type Values struct {
 	CredentialConfigExists bool
 	// NodeSelectorExists reports whether demo input already has a nodeSelector.
 	NodeSelectorExists bool
+	AzureFiles         AzureFilesValues
+}
+
+type AzureFilesValues struct {
+	UseDataPlaneAPI                       bool
+	Subscription, Tenant, Group, Location string
+	Account, ControllerID                 string
+	Image, Digest                         string
+	ControllerImage                       string
+	Sidecars                              map[string]string
 }
 
 // Render applies external components, then one embedded component, to

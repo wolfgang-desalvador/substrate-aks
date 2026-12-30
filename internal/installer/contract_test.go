@@ -138,6 +138,130 @@ func copyContractManifests(t *testing.T, root string) string {
 	return dest
 }
 
+func TestPinnedAzureFilesContract(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "source")
+	if output, err := exec.Command("git", "clone", "--quiet", "--shared", pinnedContractRoot(t), root).CombinedOutput(); err != nil {
+		t.Fatalf("copying pinned source: %v\n%s", err, output)
+	}
+	if err := prepareHelper(root); err != nil {
+		t.Fatal(err)
+	}
+	pins, err := (App{Config: testConfig(t), Runner: ExecRunner{}}).resolveAzureFilesSidecars(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("oauth", func(t *testing.T) { checkAzureFilesContract(t, true, "oauth", pins) })
+	t.Run("saved ARM", func(t *testing.T) { checkAzureFilesContract(t, false, "false", pins) })
+}
+
+func checkAzureFilesContract(t *testing.T, dataPlane bool, wantMode string, pins map[string]string) {
+	c, i := testConfig(t), testInfrastructure()
+	c.Substrate.AzureFiles = true
+	c.Substrate.Images.AzureFilesSidecars = pins
+	c.Substrate.AzureFilesUseDataPlaneAPI = dataPlane
+	if dataPlane {
+		c.Substrate.Images.AzureFilesController = c.Substrate.Images.Repository + "/azurefile-controller@sha256:" + strings.Repeat("b", 64)
+	}
+	i.AzureFiles = &AzureFilesInfrastructure{
+		StorageAccount: "testfiles", ControllerClientID: "77777777-7777-4777-8777-777777777777",
+		Protocol: "nfs", UseDataPlaneAPI: dataPlane,
+	}
+	stage := t.TempDir()
+	if err := (App{Config: c, Runner: ExecRunner{}}).prepareAzureFiles(t.Context(), stage, i); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := os.ReadFile(filepath.Join(stage, azureFilesManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	seenImages := map[string]bool{}
+	err = inspectYAML(manifest, func(doc object) error {
+		kind := doc["kind"].(string)
+		seen[kind] = true
+		switch kind {
+		case "Deployment", "DaemonSet":
+			pod, err := nested(doc, "spec", "template", "spec")
+			if err != nil {
+				return err
+			}
+			driver, err := named(pod["containers"], "azurefile")
+			if err != nil {
+				return err
+			}
+			wantImage := c.Substrate.Images.Repository + "/azurefile-csi@" + azureFilesImage().Digest
+			if kind == "Deployment" && dataPlane {
+				wantImage = c.Substrate.Images.AzureFilesController
+			}
+			if driver["image"] != wantImage {
+				t.Fatalf("%s uses %v, want %s", kind, driver["image"], wantImage)
+			}
+			for _, item := range pod["containers"].([]any) {
+				ref := item.(object)["image"].(string)
+				if strings.HasPrefix(ref, azureFilesImageSource+"/") {
+					image, digest, ok := strings.Cut(ref, "@")
+					if !ok || digest == "" || pins[image] != digest {
+						t.Fatalf("%s sidecar does not use the saved digest: %s", kind, ref)
+					}
+					seenImages[image] = true
+				}
+			}
+			if kind == "Deployment" {
+				spec, err := child(doc, "spec")
+				if err != nil {
+					return err
+				}
+				if spec["replicas"] != 2 {
+					t.Fatalf("expected both upstream Azure Files controller replicas, got %v", spec["replicas"])
+				}
+				if !seen["Service"] || pod["hostNetwork"] != false {
+					t.Fatal("the controller requires a preceding Service and pod networking")
+				}
+				for _, name := range []string{"csi-provisioner", "csi-resizer", "csi-snapshotter", "envoy"} {
+					if _, err := named(pod["containers"], name); err != nil {
+						return err
+					}
+				}
+			} else {
+				_, tokenErr := named(pod["volumes"], "identity")
+				_, cloudErr := named(pod["volumes"], "azure-cred")
+				if tokenErr == nil || cloudErr == nil {
+					t.Fatal("NFS node plugin must not receive Azure credentials")
+				}
+				if _, err := named(pod["containers"], "node-driver-registrar"); err != nil {
+					return err
+				}
+				for _, name := range []string{"ate", "mountpoint-dir"} {
+					mount, err := named(driver["volumeMounts"], name)
+					if err != nil || mount["mountPropagation"] != "Bidirectional" {
+						t.Fatalf("missing host propagation for %s: %v", name, err)
+					}
+				}
+			}
+		case "StorageClass":
+			params, err := child(doc, "parameters")
+			if err != nil || params["storageAccount"] != i.AzureFiles.StorageAccount || params["storeAccountKey"] != "false" ||
+				params["protocol"] != "nfs" || params["skuName"] != "PremiumV2_LRS" ||
+				params["useDataPlaneAPI"] != wantMode || params["networkEndpointType"] != "privateEndpoint" ||
+				params["shareName"] != nil || params["folderName"] != nil {
+				t.Fatalf("unexpected Azure Files provisioning parameters: %v (%v)", params, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seenImages) != len(pins) {
+		t.Fatalf("rendered sidecars %v do not cover saved pins %v", seenImages, pins)
+	}
+	for _, kind := range []string{"Deployment", "DaemonSet", "CSIDriver", "StorageClass", "CSIDriverConfig"} {
+		if !seen[kind] {
+			t.Fatalf("missing %s", kind)
+		}
+	}
+}
+
 func TestPinnedUpstreamContract(t *testing.T) {
 	root := pinnedContractRoot(t)
 	pluginRoot := pinnedPluginRoot(t)
@@ -342,7 +466,9 @@ func TestPinnedUpstreamFlagsContract(t *testing.T) {
 			command = c
 			return nil, nil
 		})
-		if err := (App{Config: testConfig(t), Runner: r}).upstream(t.Context(), root, args...); err != nil {
+		c := testConfig(t)
+		c.Substrate.ExternalVolumes = true
+		if err := (App{Config: c, Runner: r}).upstream(t.Context(), root, args...); err != nil {
 			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(command.Args[:3], []string{"go", "run", "./cmd/ate-setup"}) {

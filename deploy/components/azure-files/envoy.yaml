@@ -1,0 +1,71 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: azurefile-envoy
+  namespace: kube-system
+data:
+  envoy.yaml: |
+    node:
+      id: azurefile
+      cluster: azurefile
+    static_resources:
+      listeners:
+      - name: csi
+        address:
+          socket_address: {address: 0.0.0.0, port_value: 10000}
+        filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              require_client_certificate: true
+              common_tls_context:
+                alpn_protocols: [h2]
+                tls_certificate_sds_secret_configs:
+                - name: serving
+                  sds_config:
+                    resource_api_version: V3
+                    path_config_source: {path: /etc/envoy/serving.yaml}
+                combined_validation_context:
+                  default_validation_context:
+                    match_typed_subject_alt_names:
+                    - san_type: URI
+                      matcher:
+                        exact: spiffe://cluster.local/ns/ate-system/sa/ate-api-server
+                  validation_context_sds_secret_config:
+                    name: clients
+                    sds_config:
+                      resource_api_version: V3
+                      path_config_source: {path: /etc/envoy/clients.yaml}
+          filters:
+          - name: envoy.filters.network.tcp_proxy
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
+              stat_prefix: azurefile
+              cluster: driver
+      clusters:
+      - name: driver
+        connect_timeout: 1s
+        type: STATIC
+        load_assignment:
+          cluster_name: driver
+          endpoints:
+          - lb_endpoints:
+            - endpoint:
+                address:
+                  pipe: {path: /csi/csi.sock}
+  serving.yaml: |
+    resources:
+    - "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
+      name: serving
+      tls_certificate:
+        certificate_chain: {filename: /run/csi-tls/serving.pem}
+        private_key: {filename: /run/csi-tls/serving.pem}
+        watched_directory: {path: /run/csi-tls}
+  clients.yaml: |
+    resources:
+    - "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
+      name: clients
+      validation_context:
+        trusted_ca: {filename: /run/csi-tls/trust.pem}
+        watched_directory: {path: /run/csi-tls}

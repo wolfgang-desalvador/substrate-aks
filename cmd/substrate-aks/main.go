@@ -62,6 +62,8 @@ init flags:
   --operator-principal-type TYPE          User (explicit ID default), ServicePrincipal, or Group
   --api-cidr YOUR_IP/32                   Default: detected public IPv4 /32
   --allow-unrestricted-api               Opt out of the AKS API IP allowlist
+  --enable-external-volumes              Enable the preview and install private Azure Files NFS 4.1
+  --disable-azure-files                  With --enable-external-volumes, supply your own CSI driver
   --snapshot-reader-object-id UUID        Optional read-only snapshot inspection
   --snapshot-reader-principal-type TYPE   Explicit reader type: User, ServicePrincipal, or Group
   --name substrate-dev --location eastus2
@@ -141,6 +143,8 @@ func runCommand(ctx context.Context, args []string, out, stderr io.Writer, clien
 	var contextFile string
 	var useContext bool
 	var yes, withDemo, unrestrictedAPI, accessible, skipContextHandoff bool
+	var volumes volumeOptions
+	var enableAzureFiles bool
 	var registryOnly, checkImages, resetImages bool
 	var azureChecks bool
 	var containerEngine string
@@ -180,6 +184,9 @@ func runCommand(ctx context.Context, args []string, out, stderr io.Writer, clien
 		fs.StringVar(&readerType, "snapshot-reader-principal-type", "", "reader type: User, ServicePrincipal, or Group (otherwise inferred from a matching identity)")
 		fs.StringVar(&cidr, "api-cidr", "", "AKS API IPv4 CIDR (default: detected public IPv4 /32)")
 		fs.BoolVar(&unrestrictedAPI, "allow-unrestricted-api", false, "allow internet-wide AKS API access instead of an IP allowlist")
+		fs.BoolVar(&volumes.externalVolumes, "enable-external-volumes", false, "enable the ExternalVolumes preview and install private Azure Files NFS 4.1")
+		fs.BoolVar(&volumes.disableAzureFiles, "disable-azure-files", false, "use an operator-provided CSI driver with --enable-external-volumes")
+		fs.BoolVar(&enableAzureFiles, "enable-azure-files", false, "explicitly select Azure Files (requires --enable-external-volumes, which already selects it)")
 		fs.StringVar(&location, "location", "eastus2", "Azure region")
 	}
 	if command == "setup" {
@@ -217,6 +224,24 @@ func runCommand(ctx context.Context, args []string, out, stderr io.Writer, clien
 	}
 	if err := installer.ValidateContainerEngine(containerEngine); err != nil {
 		return err
+	}
+	var explicitEnable, explicitDisable bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "enable-azure-files":
+			explicitEnable = true
+		case "disable-azure-files":
+			explicitDisable = true
+		}
+	})
+	if explicitEnable && explicitDisable {
+		return errors.New("--enable-azure-files and --disable-azure-files are mutually exclusive")
+	}
+	if explicitEnable {
+		if enableAzureFiles && !volumes.externalVolumes {
+			return errors.New("--enable-azure-files requires --enable-external-volumes; use --enable-external-volumes alone to install Azure Files")
+		}
+		volumes.disableAzureFiles = !enableAzureFiles
 	}
 	if unrestrictedAPI && cidr != "" {
 		return errors.New("--api-cidr and --allow-unrestricted-api are mutually exclusive")
@@ -270,14 +295,14 @@ func runCommand(ctx context.Context, args []string, out, stderr io.Writer, clien
 		if publisherType == "" && strings.EqualFold(publisher, defaults.signedInObjectID) {
 			publisherType = defaults.signedInType
 		}
-		return initialize(home, subscription, publisher, reader, cidr, name, location, unrestrictedAPI, &defaults.operator, publisherType, readerType, out)
+		return initialize(home, subscription, publisher, reader, cidr, name, location, unrestrictedAPI, volumes, &defaults.operator, publisherType, readerType, out)
 	}
 	if command == "setup" {
 		var client installer.ClientSetup
 		var configFlags bool
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "subscription", "identity-object-id", "asset-publisher-object-id", "identity-principal-type", "operator-object-id", "operator-principal-type", "snapshot-reader-object-id", "snapshot-reader-principal-type", "api-cidr", "allow-unrestricted-api", "location":
+			case "subscription", "identity-object-id", "asset-publisher-object-id", "identity-principal-type", "operator-object-id", "operator-principal-type", "snapshot-reader-object-id", "snapshot-reader-principal-type", "api-cidr", "allow-unrestricted-api", "enable-external-volumes", "enable-azure-files", "disable-azure-files", "location":
 				configFlags = true
 			}
 		})
@@ -289,8 +314,8 @@ func runCommand(ctx context.Context, args []string, out, stderr io.Writer, clien
 			home: home, subscription: subscription, publisher: publisher, reader: reader,
 			cidr: cidr, name: name, location: location, yes: yes, withDemo: withDemo,
 			verbose: *verbose, configFlags: configFlags, unrestrictedAPI: unrestrictedAPI, accessible: accessible,
-			containerEngine: containerEngine,
-			operatorID:      operatorID, operatorType: operatorType,
+			volumes: volumes, containerEngine: containerEngine,
+			operatorID: operatorID, operatorType: operatorType,
 			publisherType: publisherType, readerType: readerType,
 			contextFile: contextFile, skipContextHandoff: skipContextHandoff,
 			client: &client,
@@ -503,7 +528,11 @@ func runCommand(ctx context.Context, args []string, out, stderr io.Writer, clien
 	return nil
 }
 
-func initialize(home, subscription, publisher, reader, cidr, name, location string, unrestrictedAPI bool, operator *installer.OperatorConfig, publisherType, readerType string, out io.Writer) error {
+type volumeOptions struct {
+	externalVolumes, disableAzureFiles bool
+}
+
+func initialize(home, subscription, publisher, reader, cidr, name, location string, unrestrictedAPI bool, volumes volumeOptions, operator *installer.OperatorConfig, publisherType, readerType string, out io.Writer) error {
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil {
 		return err
@@ -511,6 +540,9 @@ func initialize(home, subscription, publisher, reader, cidr, name, location stri
 	id[6] = id[6]&0x0f | 0x40
 	id[8] = id[8]&0x3f | 0x80
 	c := installer.DefaultConfig()
+	c.Substrate.ExternalVolumes = volumes.externalVolumes
+	c.Substrate.AzureFiles = volumes.externalVolumes && !volumes.disableAzureFiles
+	c.Substrate.AzureFilesUseDataPlaneAPI = c.Substrate.AzureFiles
 	c.Installation.ID = fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
 	c.Installation.Name = name
 	c.Azure = installer.AzureConfig{
@@ -553,7 +585,7 @@ func listInstallations(out io.Writer, home string) error {
 			continue
 		}
 		images := "not published"
-		if c.Substrate.Images != (installer.ImagesConfig{}) {
+		if !c.Substrate.Images.Empty() {
 			images = "published"
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", name, c.Azure.ResourceGroup, c.Azure.Location, images)

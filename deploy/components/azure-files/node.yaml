@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: csi-azurefile-node
+  namespace: kube-system
+spec:
+  template:
+    spec:
+      hostPID: false
+      # Mount in the driver container, without installing a proxy on the host.
+      initContainers: null
+      containers:
+      - name: azfilesrefresh
+        $patch: delete
+      - name: azurefile
+        args:
+        - --endpoint=$(CSI_ENDPOINT)
+        - --nodeid=$(KUBE_NODE_NAME)
+        - --cloud-config-secret-name=
+        - --allow-empty-cloud-config=true
+        - --enable-vhd=false
+        - --v=2
+        env:
+        - name: AZURE_CREDENTIAL_FILE
+          $patch: delete
+        volumeMounts:
+        - mountPath: /etc/kubernetes/
+          $patch: delete
+        - name: ate
+          mountPath: /var/lib/ate
+          mountPropagation: Bidirectional
+        - mountPath: /run/kata-containers/shared/direct-volumes
+          $patch: delete
+        - mountPath: /etc/azfilesauth
+          $patch: delete
+        - mountPath: /var/log/
+          $patch: delete
+      volumes:
+      - name: host-usr
+        $patch: delete
+      - name: host-etc
+        $patch: delete
+      - name: kata-direct-volumes
+        $patch: delete
+      - name: azfilesauth
+        $patch: delete
+      - name: log-dir
+        $patch: delete
+      - name: azure-cred
+        $patch: delete
+      - name: ate
+        hostPath:
+          path: /var/lib/ate
+          type: DirectoryOrCreate

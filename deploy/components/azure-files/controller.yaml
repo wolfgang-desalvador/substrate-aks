@@ -1,0 +1,94 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: csi-azurefile-controller
+  namespace: kube-system
+spec:
+  template:
+    spec:
+      hostNetwork: false
+      containers:
+      - name: liveness-probe
+        args: [--csi-address=/csi/csi.sock, --probe-timeout=3s, --http-endpoint=:29612, --v=2]
+      - name: azurefile
+        {{- if .AzureFiles.UseDataPlaneAPI}}
+        image: {{.AzureFiles.ControllerImage}}
+        {{- end}}
+        args:
+        - --endpoint=$(CSI_ENDPOINT)
+        - --cloud-config-secret-name=
+        - --allow-empty-cloud-config=false
+        - --enable-vhd=false
+        - --metrics-address=0.0.0.0:29614
+        - --v=2
+        livenessProbe:
+          httpGet:
+            host: null
+        env:
+        - name: AZURE_CREDENTIAL_FILE
+          valueFrom: null
+          value: /etc/kubernetes/azure.json
+        - name: AZURE_CLIENT_ID
+          value: "{{.AzureFiles.ControllerID}}"
+        - name: AZURE_TENANT_ID
+          value: "{{.AzureFiles.Tenant}}"
+        - name: AZURE_FEDERATED_TOKEN_FILE
+          value: /run/azure/identity-token
+        volumeMounts:
+        - name: identity
+          mountPath: /run/azure
+          readOnly: true
+      - name: envoy
+        image: envoyproxy/envoy:v1.39.5@sha256:8fc594a5d85eb76dca24155cfb9208882406873932b20cf33649a0a611194c43
+        command: [/usr/local/bin/envoy]
+        args: [-c, /etc/envoy/envoy.yaml, --concurrency, "1"]
+        startupProbe:
+          exec:
+            command: [/usr/bin/test, -s, /run/csi-tls/serving.pem]
+        readinessProbe:
+          tcpSocket:
+            port: 10000
+        securityContext:
+          runAsUser: 0
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: socket-dir
+          mountPath: /csi
+        - name: envoy
+          mountPath: /etc/envoy
+          readOnly: true
+        - name: certs
+          mountPath: /run/csi-tls
+          readOnly: true
+      volumes:
+      - name: azure-cred
+        hostPath: null
+        configMap:
+          name: substrate-azurefile-cloud
+      - name: envoy
+        configMap:
+          name: azurefile-envoy
+      # The AKS workload identity webhook can drop the podCertificate projection.
+      - name: identity
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: api://AzureADTokenExchange
+              expirationSeconds: 3600
+              path: identity-token
+      - name: certs
+        projected:
+          sources:
+          - podCertificate:
+              signerName: servicedns.podcert.ate.dev/identity
+              keyType: ECDSAP256
+              credentialBundlePath: serving.pem
+          - clusterTrustBundle:
+              signerName: podidentity.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: trust.pem

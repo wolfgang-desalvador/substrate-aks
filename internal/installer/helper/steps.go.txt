@@ -24,10 +24,11 @@ import (
 const azureDemoImage = "demos/counter"
 
 // CheckAzureImages reports, as JSON, whether repository holds every image a
-// release publishes, the demo image and the exact plugin digest.
-func CheckAzureImages(ctx context.Context, repository, tag, plugin, ownedHost, dockerDir string, out io.Writer) error {
+// release publishes, the demo image and the exact plugin and sidecar digests.
+func CheckAzureImages(ctx context.Context, repository, tag, plugin, ownedHost, dockerDir string, sidecars []string, out io.Writer) error {
 	refs := releaseImageRefs(repository, tag)
 	refs = append(refs, strings.TrimSuffix(repository, "/")+"/"+images.ImageName(azureDemoImage)+":"+tag, plugin)
+	refs = append(refs, sidecars...)
 	report := struct {
 		Status   string `json:"status"`
 		Image    string `json:"image"`
@@ -61,7 +62,7 @@ func CheckAzureImages(ctx context.Context, repository, tag, plugin, ownedHost, d
 			return ctx.Err()
 		}
 		if _, expected, pinned := strings.Cut(ref, "@"); err == nil && pinned && digest != expected {
-			err = errors.New("registry returned a different plugin digest")
+			err = errors.New("registry returned a different image digest")
 		}
 		if err == nil {
 			continue
@@ -92,6 +93,25 @@ func CheckAzureImages(ctx context.Context, repository, tag, plugin, ownedHost, d
 	}
 	// Never serialize registry error bodies, token-service URLs or credentials.
 	return json.NewEncoder(out).Encode(report)
+}
+
+// ResolveAzureSidecars keeps the multi-platform index digest, not the host platform's image.
+func ResolveAzureSidecars(ctx context.Context, refs []string, out io.Writer) error {
+	pins := make(map[string]string, len(refs))
+	for _, ref := range refs {
+		tag, err := name.NewTag(ref, name.StrictValidation)
+		if err != nil {
+			return err
+		}
+		lookup, cancel := context.WithTimeout(ctx, 30*time.Second)
+		desc, err := remote.Head(tag, remote.WithContext(lookup))
+		cancel()
+		if err != nil {
+			return fmt.Errorf("resolving %s: %w", ref, err)
+		}
+		pins[tag.Context().Name()] = desc.Digest.String()
+	}
+	return json.NewEncoder(out).Encode(pins)
 }
 
 // AzureReleaseInventory prints, as JSON, the digest of every image a release

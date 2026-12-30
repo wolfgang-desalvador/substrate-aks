@@ -11,11 +11,18 @@ import (
 func init() {
 	skip := func(*cobra.Command, []string) error { return nil }
 	publishCmd.AddCommand(&cobra.Command{
-		Use:    "check-images REPOSITORY TAG PLUGIN OWNED_HOST DOCKER_CONFIG_DIR",
-		Hidden: true, Args: cobra.ExactArgs(5),
+		Use:    "check-images REPOSITORY TAG PLUGIN OWNED_HOST DOCKER_CONFIG_DIR [SIDECAR@DIGEST...]",
+		Hidden: true, Args: cobra.MinimumNArgs(5),
 		PersistentPreRunE: skip, PersistentPostRunE: skip,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return steps.CheckAzureImages(cmd.Context(), args[0], args[1], args[2], args[3], args[4], cmd.OutOrStdout())
+			return steps.CheckAzureImages(cmd.Context(), args[0], args[1], args[2], args[3], args[4], args[5:], cmd.OutOrStdout())
+		},
+	}, &cobra.Command{
+		Use:    "resolve-sidecars IMAGE:TAG...",
+		Hidden: true, Args: cobra.MinimumNArgs(1),
+		PersistentPreRunE: skip, PersistentPostRunE: skip,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return steps.ResolveAzureSidecars(cmd.Context(), args, cmd.OutOrStdout())
 		},
 	}, &cobra.Command{
 		Use:    "release-inventory REPOSITORY TAG REVISION",

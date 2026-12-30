@@ -334,7 +334,7 @@ func (u *setupUI) summary(c installer.Config, defaults azureDefaults, path strin
 	u.group("Substrate")
 	u.row("Version", c.Substrate.Source.Describe(installer.DefaultRepository))
 	switch {
-	case c.Substrate.Images != (installer.ImagesConfig{}):
+	case !c.Substrate.Images.Empty():
 		u.row("Images", "Saved: "+c.Substrate.Images.Repository+":"+c.Substrate.Images.Tag)
 	case c.EffectiveImageSource() == installer.ImageSourceBuild:
 		u.rowDetail("Images", "Built from source into the installation's ACR",
@@ -344,6 +344,16 @@ func (u *setupUI) summary(c installer.Config, defaults azureDefaults, path strin
 			"From "+installer.DefaultReleaseImages+", checked against the pinned commit. The counter demo and Azure Blob plugin are built.")
 	}
 	u.row("Storage plugin", "Azure Blob, "+c.Substrate.PluginSource.Describe(installer.DefaultPluginRepository))
+	if c.Substrate.AzureFiles {
+		mode := "ARM"
+		if c.Substrate.AzureFilesUseDataPlaneAPI {
+			mode = "FileREST with OAuth"
+		}
+		u.rowDetail("External volumes", "Azure Files NFS 4.1 (preview)", mode+". Private endpoint, dedicated VNet and private DNS. Minimum 32 GiB per share.")
+		warnings = append(warnings, "Premium NFS shares remain billable during suspension. NFS traffic stays on the private network without transport encryption.")
+	} else if c.Substrate.ExternalVolumes {
+		u.rowDetail("External volumes", "Enabled (preview)", "You must deploy and register a compatible CSI driver.")
+	}
 	u.row("Image builder", engine)
 
 	access := operator != nil && !same(operator.ObjectID) || !same(reader)

@@ -198,7 +198,7 @@ func sourceImageTag(s Source, now time.Time) string {
 func (a App) BuildImages(ctx context.Context) (BuildResult, error) {
 	a.progress("Checking image bootstrap configuration")
 	c := a.Config
-	if c.Substrate.Images != (ImagesConfig{}) {
+	if !c.Substrate.Images.Empty() {
 		return BuildResult{}, errors.New("images are already configured; use images --check to verify reuse. Image bootstrap does not implement upgrades or overwrite an existing image set; after complete teardown use images --reset-config")
 	}
 	source := c.EffectiveImageSource()
@@ -265,11 +265,31 @@ func (a App) BuildImages(ctx context.Context) (BuildResult, error) {
 			return BuildResult{}, err
 		}
 	}
+	var sidecars map[string]string
+	if c.Substrate.AzureFiles {
+		a.progress("Resolving Azure Files CSI sidecar tags from the pinned manifests")
+		sidecars, err = a.resolveAzureFilesSidecars(ctx, root)
+		if err != nil {
+			return BuildResult{}, fmt.Errorf("resolving Azure Files sidecars: %w", err)
+		}
+		a.progress("Importing the pinned Azure Files CSI driver into the installation registry")
+		if err := a.importImage(ctx, r, azureFilesImageSource, "substrate", azureFilesTag, azureFilesImage()); err != nil {
+			return BuildResult{}, err
+		}
+	}
 	ko, err := a.koBinary(ctx, root)
 	if err != nil {
 		return BuildResult{}, err
 	}
 	koEnv := []string{"DOCKER_CONFIG=" + dockerDir, "KO_DEFAULTPLATFORMS=linux/amd64"}
+	var controller string
+	if c.Substrate.AzureFilesUseDataPlaneAPI {
+		a.progress("Building the Azure Files OAuth controller from the pinned commit")
+		controller, err = a.buildAzureFilesController(ctx, ko, repo, koEnv)
+		if err != nil {
+			return BuildResult{}, fmt.Errorf("building Azure Files controller: %w", err)
+		}
+	}
 	a.progress("Building and pushing the counter demo image, which releases do not publish")
 	stop = a.step(ctx, "images.demo_build")
 	_, err = a.Runner.Run(ctx, Command{
@@ -330,7 +350,7 @@ func (a App) BuildImages(ctx context.Context) (BuildResult, error) {
 		return BuildResult{}, err
 	}
 	return BuildResult{
-		Images: ImagesConfig{Repository: repo, Tag: tag, Plugin: image}, AssetsDir: assetsDir,
+		Images: ImagesConfig{Repository: repo, Tag: tag, Plugin: image, AzureFilesController: controller, AzureFilesSidecars: sidecars}, AssetsDir: assetsDir,
 	}, nil
 }
 
@@ -452,7 +472,7 @@ func (a App) runImports(ctx context.Context, r Registry, prefix, tag string, inv
 					}
 					worker.Runner = runner
 				}
-				result.err = worker.importImage(ctx, r, prefix, tag, inventory[i])
+				result.err = worker.importImage(ctx, r, DefaultReleaseImages, prefix, tag, inventory[i])
 				results <- result
 			}
 		})
@@ -537,19 +557,23 @@ func (a App) runImports(ctx context.Context, r Registry, prefix, tag string, inv
 
 // importImage imports one image by digest and verifies the digest the
 // registry recorded.
-func (a App) importImage(ctx context.Context, r Registry, prefix, tag string, image releaseImage) error {
+func (a App) importImage(ctx context.Context, r Registry, source, prefix, tag string, image releaseImage) error {
 	target := prefix + "/" + image.Name + ":" + tag
 	// Imports are server-side and keep the digest; --force only retags the
 	// verified digest on a retry.
 	stop := a.step(ctx, "images.import."+image.Name)
 	_, err := a.az(ctx, "acr", "import", "--name", r.Name,
-		"--source", DefaultReleaseImages+"/"+image.Name+"@"+image.Digest,
+		"--source", source+"/"+image.Name+"@"+image.Digest,
 		"--image", target, "--force")
 	stop(err)
 	if err != nil {
 		return fmt.Errorf("importing %s (the upload identity needs Container Registry Data Importer and Data Reader on the owned registry; provision grants it, and new grants can take a few minutes to propagate): %w", image.Name, err)
 	}
-	stop = a.step(ctx, "images.verify."+image.Name)
+	return a.verifyImport(ctx, r, target, image)
+}
+
+func (a App) verifyImport(ctx context.Context, r Registry, target string, image releaseImage) error {
+	stop := a.step(ctx, "images.verify."+image.Name)
 	shown, err := a.az(ctx, "acr", "repository", "show", "--name", r.Name, "--image", target)
 	if err != nil {
 		err = fmt.Errorf("verifying imported %s: %w", image.Name, err)

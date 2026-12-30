@@ -42,8 +42,8 @@ func TestPinnedImageCheckContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Releases publish the released packages and envoy-dataplane; the installer
-	// adds the counter demo and the plugin.
-	want := map[string]bool{"envoy-dataplane": true, "counter": true, "plugin": true}
+	// adds the counter demo, the plugin and the optional sidecars.
+	want := map[string]bool{"envoy-dataplane": true, "counter": true, "plugin": true, "sidecar": true}
 	ast.Inspect(inventory, func(node ast.Node) bool {
 		spec, ok := node.(*ast.ValueSpec)
 		if !ok || len(spec.Names) != 1 || spec.Names[0].Name != "released" {
@@ -66,7 +66,7 @@ func TestPinnedImageCheckContract(t *testing.T) {
 		}
 		return false
 	})
-	if len(want) <= 3 {
+	if len(want) <= 4 {
 		t.Fatal("could not read the pinned publisher's inventory")
 	}
 	for _, tc := range []struct {
@@ -80,6 +80,7 @@ func TestPinnedImageCheckContract(t *testing.T) {
 		{name: "empty recreated registry", image: "ate-idp-server", status: "missing", httpStatus: http.StatusNotFound},
 		{name: "missing podcertcontroller", image: "podcertcontroller", status: "missing", httpStatus: http.StatusNotFound},
 		{name: "missing exact plugin digest", image: "plugin", status: "missing", httpStatus: http.StatusNotFound},
+		{name: "missing saved sidecar digest", image: "sidecar", status: "missing", httpStatus: http.StatusNotFound},
 		{name: "authentication failure", image: "podcertcontroller", status: "authentication", httpStatus: http.StatusUnauthorized},
 		{name: "authorization failure", image: "podcertcontroller", status: "authorization", httpStatus: http.StatusForbidden},
 		{name: "network failure", image: "podcertcontroller", status: "network", disconnect: true},
@@ -119,6 +120,9 @@ func TestPinnedImageCheckContract(t *testing.T) {
 					}
 					parts := strings.Split(r.URL.Path, "/")
 					image := parts[len(parts)-3]
+					if image == "sidecar" && parts[len(parts)-1] != "sha256:"+strings.Repeat("b", 64) {
+						t.Error("sidecar lookup did not use its saved digest")
+					}
 					mu.Lock()
 					seen[image] = true
 					mu.Unlock()
@@ -171,6 +175,7 @@ func TestPinnedImageCheckContract(t *testing.T) {
 			plugin := externalHost + "/plugin@" + pluginDigest
 			check := exec.CommandContext(t.Context(), binary, "publish", "check-images",
 				repository, tag, plugin, ownedHost, dockerConfig(ownedHost, "owned"),
+				externalHost+"/sidecar@sha256:"+strings.Repeat("b", 64),
 				"--no-dev-env", "--no-report-defaults", "--kubeconfig", "/not-a-kubeconfig", "--context", "not-a-cluster")
 			check.Dir = dest
 			check.Env = append(cleanEnvironment(os.Environ()), "DOCKER_CONFIG="+dockerConfig(externalHost, "external"),

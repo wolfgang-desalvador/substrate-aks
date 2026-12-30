@@ -11,8 +11,18 @@ import (
 
 func TestFingerprintDeploymentContract(t *testing.T) {
 	const expected = "10c1894326773f77630e1daa58cf85dbde0cd5764b4c86324ffc3657d2db2463"
-	if got := fingerprint(testConfig(t), testInfrastructure()); got != expected {
+	c := testConfig(t)
+	if got := fingerprint(c, testInfrastructure()); got != expected {
 		t.Fatalf("deployment contract changed the installation fingerprint: %s", got)
+	}
+	c.Substrate.ExternalVolumes = true
+	if fingerprint(c, testInfrastructure()) == expected {
+		t.Fatal("a component retry could change the installed ExternalVolumes gate")
+	}
+	i := testInfrastructure()
+	i.AzureFiles = &AzureFilesInfrastructure{StorageAccount: "testfiles"}
+	if fingerprint(c, i) == fingerprint(c, testInfrastructure()) {
+		t.Fatal("a component retry could change the Azure Files infrastructure")
 	}
 }
 
@@ -128,6 +138,29 @@ func TestPreparedSourceChecksUntrackedFiles(t *testing.T) {
 			if _, err := a.prepare(t.Context(), i); err == nil ||
 				!strings.Contains(err.Error(), "unexpected untracked source file") || !strings.Contains(err.Error(), path) {
 				t.Fatalf("accepted added Go source %s: %v", path, err)
+			}
+		})
+	}
+}
+
+func TestUpstreamExternalVolumes(t *testing.T) {
+	for _, component := range []string{"ate-system", "atelet", "apiserver", "demo counter-microvm"} {
+		t.Run(component, func(t *testing.T) {
+			c := testConfig(t)
+			for _, mode := range []string{"disabled", "external", "azure-files"} {
+				c.Substrate.ExternalVolumes = mode == "external"
+				c.Substrate.AzureFiles = mode == "azure-files"
+				enabled := mode != "disabled"
+				r := script(t, reply{contains: "go run ./cmd/ate-setup deploy " + component})
+				args := append([]string{"deploy"}, strings.Fields(component)...)
+				if err := (App{Config: c, Runner: r}).upstream(t.Context(), "/managed/source", args...); err != nil {
+					t.Fatal(err)
+				}
+				command := strings.Join(r.calls[0].Args, " ")
+				if strings.Contains(command, "--setup-csi") || strings.Contains(command, "--preview") != enabled ||
+					enabled && !strings.Contains(command+" ", "--preview=ExternalVolumes ") {
+					t.Fatalf("mode=%s: unexpected driver or preview selection: %s", mode, command)
+				}
 			}
 		})
 	}

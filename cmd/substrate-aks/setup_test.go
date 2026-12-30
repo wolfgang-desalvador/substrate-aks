@@ -440,14 +440,32 @@ func TestSetupDeclinesBeforeCloudChanges(t *testing.T) {
 	}
 }
 
+func TestSetupExternalVolumes(t *testing.T) {
+	path := testRecord(t, "substrate-test")
+	var output bytes.Buffer
+	err := setupForTest(t.Context(), setupOptions{
+		home: recordHome(path), name: recordName(path), yes: true, volumes: volumeOptions{externalVolumes: true},
+		cidr: "203.0.113.8/32", location: "eastus2", discovery: subscriptionDisplayRunner(t),
+	}, strings.NewReader(""), &output, &output, stopAtFirstStage)
+	if !errors.Is(err, errFirstStage) {
+		t.Fatalf("setup stopped before approval: %v\n%s", err, &output)
+	}
+	c, err := installer.LoadConfig(path)
+	if err != nil || !c.Substrate.ExternalVolumes || !c.Substrate.AzureFiles || !strings.Contains(output.String(), "Azure Files NFS") ||
+		strings.Contains(output.String(), "You must deploy and register") {
+		t.Fatalf("setup did not save and explain the Azure Files default: %v\n%s", err, &output)
+	}
+}
+
 func TestSetupKeepsExistingConfigurationAuthoritative(t *testing.T) {
 	path := testCLIConfig(t)
 	t.Setenv("PATH", "")
 	var output bytes.Buffer
-	err := run(t.Context(), []string{"setup", recordName(path), "--yes",
-		"--identity-object-id", defaultPublisher}, &output, &output)
-	if err == nil || !strings.Contains(err.Error(), "only apply to new installations") {
-		t.Fatalf("setup silently overrode configuration: %v", err)
+	for _, flag := range []string{"--identity-object-id=" + defaultPublisher, "--enable-external-volumes", "--disable-azure-files"} {
+		err := run(t.Context(), []string{"setup", recordName(path), "--yes", flag}, &output, &output)
+		if err == nil || !strings.Contains(err.Error(), "only apply to new installations") {
+			t.Fatalf("setup silently overrode configuration with %s: %v", flag, err)
+		}
 	}
 }
 

@@ -245,7 +245,7 @@ func TestLoadGroupedConfigDefaults(t *testing.T) {
 	if err := c.ValidateInstall(); err != nil {
 		t.Fatal(err)
 	}
-	if c.Azure.Location != "southcentralus" || c.AKS.KubernetesVersion != "1.37" ||
+	if c.Substrate.AzureFiles || c.Azure.Location != "southcentralus" || c.AKS.KubernetesVersion != "1.37" ||
 		c.AKS.WorkerPool != (WorkerPoolConfig{VMSize: "Standard_D4s_v6", Count: 1, OSDiskType: "Managed", OSDiskSizeGB: 128}) ||
 		c.Substrate.Source != (Source{Repository: DefaultRepository, Tag: DefaultTag, Commit: DefaultCommit}) ||
 		c.Substrate.PluginSource != (Source{Repository: DefaultPluginRepository, Commit: DefaultPluginCommit}) ||

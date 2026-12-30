@@ -214,6 +214,8 @@ func TestStatusReportsInstalledRevisionsFromTheRecord(t *testing.T) {
 
 func TestProvisionWhatIfWritesTypedParameters(t *testing.T) {
 	c := testConfig(t)
+	c.Substrate.AzureFiles = true
+	c.Substrate.AzureFilesUseDataPlaneAPI = true
 	r := script(t, accountReply(c), targetReply(), reply{contains: "group exists", output: "false"},
 		reply{contains: "deployment sub what-if", output: `{"status":"Succeeded","changes":[{"changeType":"Create","resourceId":"/subscriptions/test/resourceGroups/dev/providers/Microsoft.ContainerRegistry/registries/example"}]}`})
 	var changes []ResourceChange
@@ -243,7 +245,9 @@ func TestProvisionWhatIfWritesTypedParameters(t *testing.T) {
 	if err := json.Unmarshal(data, &params); err != nil {
 		t.Fatal(err)
 	}
-	if params.Parameters["workerCount"].Value != float64(1) ||
+	if params.Parameters["azureFilesNfs"].Value != true ||
+		params.Parameters["azureFilesUseDataPlaneApi"].Value != true ||
+		params.Parameters["workerCount"].Value != float64(1) ||
 		params.Parameters["workerOsDiskType"].Value != "Managed" ||
 		params.Parameters["workerOsDiskSizeGB"].Value != float64(128) ||
 		params.Parameters["workerMaxPods"].Value != float64(0) ||
@@ -253,6 +257,55 @@ func TestProvisionWhatIfWritesTypedParameters(t *testing.T) {
 	cidrs, ok := params.Parameters["apiAuthorizedCidrs"].Value.([]any)
 	if !ok || len(cidrs) != 1 || cidrs[0] != c.AKS.APIAuthorizedCIDRs[0] {
 		t.Fatal("API ranges did not survive parameter serialization")
+	}
+}
+
+func TestAzureFilesRequiresSeparateDeploymentOutputs(t *testing.T) {
+	c, i := testConfig(t), testInfrastructure()
+	c.Substrate.AzureFiles = true
+	for _, tc := range []struct {
+		account, protocol string
+		dataPlane, valid  bool
+	}{
+		{"", "", false, false},
+		{i.StorageAccount, "nfs", false, false},
+		{"testfiles", "smb", false, false},
+		{"testfiles", "nfs", true, false},
+		{"testfiles", "nfs", false, true},
+	} {
+		if tc.account != "" {
+			i.AzureFiles = &AzureFilesInfrastructure{
+				StorageAccount: tc.account, ControllerClientID: "77777777-7777-4777-8777-777777777777",
+				Protocol: tc.protocol, UseDataPlaneAPI: tc.dataPlane,
+			}
+		}
+		data, err := json.Marshal(i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := script(t, reply{contains: "group exists", output: "true"}, ownerReply(c),
+			reply{contains: "deployment sub show", output: string(data)})
+		_, err = (App{Config: c, Runner: r}).infrastructure(t.Context())
+		if (err == nil) != tc.valid {
+			t.Fatalf("Azure Files %+v: %v", tc, err)
+		}
+	}
+}
+
+func TestAzureFilesWaitsForKubeletRegistration(t *testing.T) {
+	c := testConfig(t)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, azureFilesManifest), []byte("rendered driver"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitErr := errors.New("node did not register")
+	r := script(t, reply{contains: "apply -f -"},
+		reply{contains: "rollout status deployment/csi-azurefile-controller"},
+		reply{contains: "rollout status daemonset/csi-azurefile-node"},
+		reply{contains: `file.csi.azure.com")].name} csinode --all`, err: waitErr})
+	err := (App{Config: c, Runner: r}).installAzureFiles(t.Context(), root)
+	if !errors.Is(err, waitErr) || string(r.calls[0].Input) != "rendered driver" {
+		t.Fatalf("lost driver manifest or registration failure: %v", err)
 	}
 }
 

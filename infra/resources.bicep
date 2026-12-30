@@ -1,6 +1,8 @@
 param location string
 param installationId string
 param clusterName string
+param azureFilesNfs bool = true
+param azureFilesUseDataPlaneApi bool = true
 param kubernetesVersion string
 param workerVmSize string
 param workerCount int
@@ -38,11 +40,27 @@ resource registry 'Microsoft.ContainerRegistry/registries@2025-11-01' existing =
   name: registryName
 }
 
+var aksIdentity = '${clusterName}-aks'
+module network 'nfs-network.bicep' = if (azureFilesNfs) {
+  name: 'substrate-network-${installationId}'
+  params: {
+    location: location
+    clusterName: clusterName
+    identityName: aksIdentity
+    tags: tags
+  }
+}
+
 resource cluster 'Microsoft.ContainerService/managedClusters@2025-05-01' = {
   name: clusterName
   location: location
   tags: tags
-  identity: {
+  identity: azureFilesNfs ? {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', aksIdentity)}': {}
+    }
+  } : {
     type: 'SystemAssigned'
   }
   properties: {
@@ -94,6 +112,7 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2025-05-01' = {
     agentPoolProfiles: [
       {
         name: 'system'
+        ...(azureFilesNfs ? { vnetSubnetID: network!.outputs.nodeSubnetId } : {})
         mode: 'System'
         count: 1
         vmSize: 'Standard_D4s_v6'
@@ -105,6 +124,7 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2025-05-01' = {
       }
       union({
         name: 'microvm'
+        ...(azureFilesNfs ? { vnetSubnetID: network!.outputs.nodeSubnetId } : {})
         mode: 'User'
         count: workerCount
         vmSize: workerVmSize
@@ -262,7 +282,21 @@ resource operatorSnapshots 'Microsoft.Authorization/roleAssignments@2022-04-01' 
   }
 }
 
+module files 'azure-files.bicep' = if (azureFilesNfs) {
+  name: 'substrate-azurefile-${installationId}'
+  params: {
+    clusterName: clusterName
+    location: location
+    issuer: cluster.properties.oidcIssuerProfile.issuerURL
+    useDataPlaneApi: azureFilesUseDataPlaneApi
+    endpointSubnetId: network!.outputs.endpointSubnetId
+    zoneId: network!.outputs.zoneId
+    tags: tags
+  }
+}
+
 output infrastructure object = {
+  ...(azureFilesNfs ? { azureFiles: files!.outputs.infrastructure } : {})
   clusterName: cluster.name
   resourceGroup: resourceGroup().name
   storageAccount: storage.name

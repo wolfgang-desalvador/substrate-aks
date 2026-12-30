@@ -130,9 +130,18 @@ type SubstrateConfig struct {
 	// ImageSource selects how images bootstraps substrate.images: "release"
 	// (the default) imports the published release images, and "source" builds
 	// them from substrate.source.
-	ImageSource ImageSource   `json:"imageSource,omitempty"`
-	Images      ImagesConfig  `json:"images"`
-	Runtime     RuntimeConfig `json:"runtime"`
+	ImageSource     ImageSource   `json:"imageSource,omitempty"`
+	Images          ImagesConfig  `json:"images"`
+	Runtime         RuntimeConfig `json:"runtime"`
+	ExternalVolumes bool          `json:"externalVolumes,omitempty"`
+	AzureFiles      bool          `json:"azureFiles"`
+	// Older installations omit this field and must keep provisioning through ARM.
+	AzureFilesUseDataPlaneAPI bool `json:"azureFilesUseDataPlaneApi,omitempty"`
+}
+
+func (s SubstrateConfig) ExternalVolumesEnabled() bool {
+	// Earlier Azure Files installations saved only azureFiles, not externalVolumes.
+	return s.ExternalVolumes || s.AzureFiles
 }
 
 type ImageSource string
@@ -188,13 +197,19 @@ func (s Source) Describe(defaultRepository string) string {
 // NeedsImageBuilder reports whether images still has to build with Docker or
 // Podman: only source builds do, and only until images are configured.
 func (c Config) NeedsImageBuilder() bool {
-	return c.EffectiveImageSource() == ImageSourceBuild && c.Substrate.Images == (ImagesConfig{})
+	return c.EffectiveImageSource() == ImageSourceBuild && c.Substrate.Images.Empty()
 }
 
 type ImagesConfig struct {
-	Repository string `json:"repository"`
-	Tag        string `json:"tag"`
-	Plugin     string `json:"plugin"`
+	Repository           string            `json:"repository"`
+	Tag                  string            `json:"tag"`
+	Plugin               string            `json:"plugin"`
+	AzureFilesController string            `json:"azureFilesController,omitempty"`
+	AzureFilesSidecars   map[string]string `json:"azureFilesSidecars,omitempty"`
+}
+
+func (s ImagesConfig) Empty() bool {
+	return s.Repository == "" && s.Tag == "" && s.Plugin == "" && s.AzureFilesController == "" && len(s.AzureFilesSidecars) == 0
 }
 
 type RuntimeConfig struct {
@@ -292,6 +307,9 @@ func (c Config) validateNodeResourceGroupName() error {
 }
 
 func (c Config) Validate() error {
+	if c.Substrate.AzureFilesUseDataPlaneAPI && !c.Substrate.AzureFiles {
+		return errors.New("substrate.azureFilesUseDataPlaneApi requires substrate.azureFiles")
+	}
 	if !uuidPattern.MatchString(c.Installation.ID) || !uuidPattern.MatchString(c.Azure.SubscriptionID) {
 		return errors.New("installation.id and azure.subscriptionId must be UUIDs (generate installation.id once and keep it for retries/cleanup)")
 	}
@@ -433,6 +451,19 @@ func (c Config) ValidateInstall() error {
 	}
 	if !digestPattern.MatchString(s.Plugin) {
 		return errors.New("substrate.images.plugin must be an immutable registry image@sha256:<64 hex characters>")
+	}
+	if c.Substrate.AzureFilesUseDataPlaneAPI {
+		if !digestPattern.MatchString(s.AzureFilesController) || !strings.HasPrefix(s.AzureFilesController, s.Repository+"/"+azureFilesControllerName+"@") {
+			return errors.New("Azure Files OAuth requires a digest-pinned substrate.images.azureFilesController from the installation's images stage")
+		}
+	} else if s.AzureFilesController != "" {
+		return errors.New("substrate.images.azureFilesController requires Azure Files OAuth provisioning")
+	}
+	if len(s.AzureFilesSidecars) != 0 {
+		if !c.Substrate.AzureFiles {
+			return errors.New("substrate.images.azureFilesSidecars requires Azure Files")
+		}
+		return validateAzureFilesSidecars(s.AzureFilesSidecars)
 	}
 	return nil
 }

@@ -22,6 +22,7 @@ type setupOptions struct {
 	yes, withDemo, verbose, configFlags, accessible             bool
 	discovery                                                   installer.Runner
 	unrestrictedAPI                                             bool
+	volumes                                                     volumeOptions
 	ipClient                                                    *http.Client
 	containerEngine                                             string
 	local                                                       installer.Runner
@@ -83,7 +84,7 @@ func setupSerial() (serial bool, note string) {
 
 func setupStages(c installer.Config, withDemo bool) []setupStage {
 	var stages []setupStage
-	fresh := c.Substrate.Images == (installer.ImagesConfig{})
+	fresh := c.Substrate.Images.Empty()
 	serial, _ := setupSerial()
 	if fresh {
 		stages = append(stages,
@@ -211,7 +212,7 @@ func setupFlow(ctx context.Context, o setupOptions, in io.Reader, out, stderr io
 		return fmt.Errorf("local prerequisites failed before Azure discovery or provisioning: %w", err)
 	}
 	engineLabel := "Not needed (release images)"
-	if statErr == nil && prior.Substrate.Images != (installer.ImagesConfig{}) {
+	if statErr == nil && !prior.Substrate.Images.Empty() {
 		engineLabel = "Not needed (reuse configured images)"
 	}
 	if needsBuilder {
@@ -331,7 +332,7 @@ func setupFlow(ctx context.Context, o setupOptions, in io.Reader, out, stderr io
 		if o.publisherType == "" && strings.EqualFold(o.publisher, defaults.signedInObjectID) {
 			o.publisherType = defaults.signedInType
 		}
-		if err := initialize(o.home, o.subscription, o.publisher, o.reader, o.cidr, o.name, o.location, o.unrestrictedAPI, &operator, o.publisherType, o.readerType, io.Discard); err != nil {
+		if err := initialize(o.home, o.subscription, o.publisher, o.reader, o.cidr, o.name, o.location, o.unrestrictedAPI, o.volumes, &operator, o.publisherType, o.readerType, io.Discard); err != nil {
 			return err
 		}
 		created = true
@@ -346,7 +347,7 @@ func setupFlow(ctx context.Context, o setupOptions, in io.Reader, out, stderr io
 	if ui.session != nil {
 		ui.session.send(setupTargetMsg{c, o.withDemo})
 	}
-	if c.Substrate.Images != (installer.ImagesConfig{}) {
+	if !c.Substrate.Images.Empty() {
 		if err := c.ValidateInstall(); err != nil {
 			return err
 		}
@@ -452,7 +453,7 @@ func setupFlow(ctx context.Context, o setupOptions, in io.Reader, out, stderr io
 	// Each stage writes its own installation log from here on.
 	ui.log = nil
 	stages := setupStages(c, o.withDemo)
-	if _, note := setupSerial(); note != "" && c.Substrate.Images == (installer.ImagesConfig{}) {
+	if _, note := setupSerial(); note != "" && c.Substrate.Images.Empty() {
 		ui.note(note)
 	}
 	stopped := func(label string, args []string, err error) error {
@@ -500,7 +501,7 @@ func setupFlow(ctx context.Context, o setupOptions, in io.Reader, out, stderr io
 	}
 	stageArgs := func(command string, flags []string) []string {
 		args := append([]string{command, o.name}, flags...)
-		if o.containerEngine != "" && c.Substrate.Images == (installer.ImagesConfig{}) && (command == "doctor" || command == "images") {
+		if o.containerEngine != "" && c.Substrate.Images.Empty() && (command == "doctor" || command == "images") {
 			args = append(args, "--container-engine", o.containerEngine)
 		}
 		if o.verbose {

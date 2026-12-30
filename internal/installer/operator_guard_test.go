@@ -105,6 +105,33 @@ func TestProvisionRejectsFixedWorkerPoolChanges(t *testing.T) {
 	}
 }
 
+func TestAzureFilesNetworkCannotChangeOnRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name, parameters      string
+		enabled, oauth, valid bool
+	}{
+		{"new NFS on existing cluster", "", true, true, false},
+		{"legacy SMB", `"azureFiles":{"value":true},`, true, false, false},
+		{"remove private subnet", `"azureFilesNfs":{"value":true},`, false, false, false},
+		{"NFS retry", `"azureFilesNfs":{"value":true},`, true, false, true},
+		{"OAuth retry", `"azureFilesNfs":{"value":true},"azureFilesUseDataPlaneApi":{"value":true},`, true, true, true},
+		{"ARM to OAuth", `"azureFilesNfs":{"value":true},"azureFilesUseDataPlaneApi":{"value":false},`, true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testConfig(t)
+			c.Substrate.AzureFiles = tc.enabled
+			c.Substrate.AzureFilesUseDataPlaneAPI = tc.oauth
+			record := operatorRecordReply(c)
+			record.output = strings.Replace(record.output, `"parameters":{`, `"parameters":{`+tc.parameters, 1)
+			r := script(t, clusterReply(c), record)
+			_, err := (App{Config: c, Runner: r}).guardOperator(t.Context())
+			if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "Azure Files") {
+				t.Fatalf("unexpected network guard result: %v", err)
+			}
+		})
+	}
+}
+
 func TestOperatorGuardRejectsUnknownDeploymentState(t *testing.T) {
 	c := testConfig(t)
 	for _, output := range []string{`{}`, `{"properties":{"parameters":{}}}`, `{"properties":{"parameters":{"operatorObjectId":{"value":42},"operatorPrincipalType":{"value":"User"}}}}`, `{"properties":{"parameters":{"operatorObjectId":{"value":null},"operatorPrincipalType":{"value":"User"}}}}`} {

@@ -10,6 +10,12 @@ them, fills in values from your deployment, and passes the result to upstream
 | `postgres` | Run PostgreSQL on a 32 GiB Azure Disk |
 | `telemetry` | Disable the GKE-specific monitoring configuration |
 | `demo` | Place microVM workers on the dedicated node pool |
+| `azure-files` | Adapt pinned Azure Files CSI manifests for kubelet and Substrate, including mTLS and host mount propagation |
+
+With `--enable-external-volumes`, the installer applies the rendered Azure Files
+component after `ate-setup` has installed Substrate's CRDs and signers.
+Add `--disable-azure-files` to use your own driver instead.
+See the [Azure Files example](../examples/azure-files/README.md).
 
 The object-store sidecars are configured by the
 [Azure Blob plugin's own components](https://github.com/agent-substrate-plugins/objectstore-azure-blob#deployment),

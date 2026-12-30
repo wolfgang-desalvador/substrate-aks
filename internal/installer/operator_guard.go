@@ -85,6 +85,23 @@ func (a App) guardOperator(ctx context.Context) (*clusterState, error) {
 		if err := json.Unmarshal(data, &record); err != nil {
 			return nil, err
 		}
+		// Older deployments omitted these parameters. Their AKS networks were
+		// managed by AKS and cannot be converted to the NFS node subnet in place.
+		for key, want := range map[string]bool{
+			"azureFiles":                false, // legacy SMB installation
+			"azureFilesNfs":             a.Config.Substrate.AzureFiles,
+			"azureFilesUseDataPlaneApi": a.Config.Substrate.AzureFilesUseDataPlaneAPI,
+		} {
+			var deployed bool
+			if param, ok := record.Properties.Parameters[key]; ok {
+				if err := json.Unmarshal(param.Value, &deployed); err != nil || string(param.Value) == "null" {
+					return nil, fmt.Errorf("invalid %s parameter in the existing infrastructure deployment", key)
+				}
+			}
+			if deployed != want {
+				return nil, fmt.Errorf("%s differs from the existing installation; restore the original Azure Files settings or use a new installation", key)
+			}
+		}
 		id, present := record.Properties.Parameters["operatorObjectId"]
 		if !present {
 			return nil, errors.New("existing infrastructure deployment has no operator parameter; authentication consistency is unverified")

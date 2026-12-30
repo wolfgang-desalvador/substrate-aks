@@ -1,0 +1,30 @@
+metadata:
+  atespace: ate-demo-counter-microvm
+  name: counter-azurefile
+workerSelector:
+  matchLabels:
+    workload: counter-microvm
+containers:
+- name: counter
+  image: "${COUNTER_IMAGE}"
+  command: [/ko-app/counter]
+  wakeupProbe:
+    httpGet:
+      path: /readyz
+      port: 80
+    timeoutSeconds: 120
+  volumeMounts:
+  - name: data
+    mountPath: /home/counter
+resources:
+  limits:
+    cpuMillicores: 1000
+    memoryBytes: 536870912
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_VOLUMES
+volumes:
+- name: data
+  external:
+    template:
+      storageClassName: substrate-azurefile
+      capacityBytes: 34359738368

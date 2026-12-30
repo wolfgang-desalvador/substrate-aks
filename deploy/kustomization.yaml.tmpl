@@ -1,5 +1,10 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+{{- if eq .Component "azure-files"}}
+# The Service must select the controller before its pod requests a serving certificate.
+sortOptions:
+  order: legacy
+{{- end}}
 resources:
 - upstream.yaml
 components:
